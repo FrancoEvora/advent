@@ -1,5 +1,21 @@
 # Planos comerciais — revisão de 1º de dezembro de 2026
 
+## Atualização autorizada: Flex de 240 meses a 0,67% ao mês
+
+A condição do **Flex em 240 meses passa a 0,67% ao mês**, substituindo os 0,85% da análise original abaixo. A taxa também é utilizada na SACOC e nos balões do Flex. O Construtor mantém sua tabela própria, com 240 meses a 0,85%. A faixa vigente alcança os prazos de 181 a 240 meses; propostas e contratos já salvos preservam seus cronogramas.
+
+Para R$ 100.000 de principal, Price, sem balões e com o primeiro pagamento em um mês:
+
+| Condição | Prestação antes do IPCA futuro |
+| --- | ---: |
+| Flex — 180 meses a 0,60% a.m. | R$ 910,05 |
+| Flex — 240 meses a 0,67% a.m. | R$ 838,93 |
+| Construtor — 240 meses a 0,85% a.m. | R$ 978,31 |
+
+O novo Flex de 240 meses reduz a prestação em aproximadamente **7,81%** frente ao Flex de 180 meses. Sua taxa efetiva anual é de aproximadamente 8,343%, antes da correção contratual pelo IPCA. Uma quota de principal de R$ 10.000 nos balões passa a R$ 10.834,30 no mês 12, R$ 11.738,20 no mês 24, R$ 13.778,54 no mês 48 e R$ 18.984,82 no mês 96. Na SACOC de 240 meses, por R$ 100.000 de principal, a primeira mensal é R$ 419,46 e a última, R$ 2.069,21, antes do IPCA.
+
+**Histórico da avaliação:** as seções seguintes registram a análise anterior, quando o Flex de 240 meses estava em 0,85%. Os cenários de valor presente a 0,85% continuam sendo hipóteses de comparação, e não uma taxa de capital verificada da Évora. Para comparar fluxos sem inflação futura, a taxa de desconto deve ser real; isso pressupõe correção contratual que recomponha o índice. A escala Safra, por exemplo, produz valores presentes próximos entre seus quatro prazos quando a referência real é 0,60% ao mês, portanto a entrada de 17,90% indicada no cenário a 0,85% não é uma exigência universal.
+
 ## Condições implementadas
 
 Esta revisão acompanha a versão 2 dos cálculos comerciais da política Solaris. O preço de tabela do estoque permanece inalterado. O simulador distingue o valor base da negociação, o desconto automático do plano e o valor líquido da venda. Eventual negociação do valor base continua sujeita à aprovação pelo desconto total em relação ao preço de tabela.

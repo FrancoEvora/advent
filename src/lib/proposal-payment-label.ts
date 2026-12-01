@@ -5,7 +5,7 @@ export type SavedPaymentSummary = {
   amortization_method?: unknown; balloon_total?: unknown; sale_price?: unknown; down_payment?: unknown;
   list_price?: unknown; discount_amount?: unknown;
   plan_terms?: Record<string, unknown> | null;
-  payment_plan?: ReadonlyArray<{ installment_type?: unknown; type?: unknown; amount?: unknown; principal_amount?: unknown; interest_amount?: unknown }>;
+  payment_plan?: ReadonlyArray<{ installment_type?: unknown; type?: unknown; amount?: unknown; principal_amount?: unknown; interest_amount?: unknown; due_date?: unknown }>;
 };
 
 export type SavedProposalPricing = {
@@ -36,6 +36,17 @@ export function savedBalloonCharges(proposal: SavedPaymentSummary): { principal:
   const balloons = proposal.payment_plan?.filter(row => (row.installment_type ?? row.type) === "balao") ?? [];
   if (!balloons.length || balloons.some(row => row.principal_amount == null || row.interest_amount == null || !Number.isFinite(Number(row.principal_amount)) || !Number.isFinite(Number(row.interest_amount)))) return null;
   return balloons.reduce((sum, row) => ({ principal: sum.principal + Number(row.principal_amount), interest: sum.interest + Number(row.interest_amount), total: sum.total + Number(row.amount || 0) }), { principal: 0, interest: 0, total: 0 });
+}
+
+export function proposalFinancingStartDescription(proposal: SavedPaymentSummary): string | null {
+  if (proposal.commercial_plan !== "flex" || proposal.plan_terms?.financing_start_rule !== "proposal_plus_30_days") return null;
+  const monthly = proposal.payment_plan?.find(row => (row.installment_type ?? row.type) === "mensal");
+  if (!monthly || typeof monthly.due_date !== "string") return null;
+  const date = monthly.due_date.split("-").reverse().join("/");
+  const month = monthly.due_date.slice(0, 7);
+  const total = (proposal.payment_plan ?? []).filter(row => typeof row.due_date === "string" && row.due_date.slice(0, 7) === month).reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+  return `Primeira mensal em ${date}, 30 dias após a data da proposta, independentemente das parcelas da entrada. Entrada parcelada e mensais são pagas em paralelo. Total previsto em ${month.split("-").reverse().join("/")}: ${money.format(total)}, antes da correção monetária.`;
 }
 
 export function proposalDiscountDescription(proposal: SavedPaymentSummary): string | null {

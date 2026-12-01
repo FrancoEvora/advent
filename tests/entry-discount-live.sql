@@ -23,6 +23,11 @@ begin
         'construction_first_due',due,'balloon_total',0,'balloon_count',0,'amortization_method','price',
         'pricing',jsonb_build_object('calculation_version',2,'commercial_plan',code,'base_amount',400000,
           'entry_discount_version',1,'entry_base_pct',0.1,'entry_discount_amount',39999,'entry_net_amount',1));
+      if code='flex' and policy.parameters#>>'{proposal_plans,flex,financing_start_rule}'='proposal_plus_30_days' then
+        terms:=terms||jsonb_build_object('financing_start_rule','proposal_plus_30_days',
+          'schedule_reference_date',(now() at time zone 'America/Sao_Paulo')::date,
+          'first_due',(now() at time zone 'America/Sao_Paulo')::date+30);
+      end if;
       quote:=private.quote_commercial_proposal_price(policy,terms);
       assert (quote->>'entry_discount_amount')::numeric=expected_entry_discount,'Entry discount mismatch or client amount trusted';
       assert (quote->>'entry_net_amount')::numeric=40000-expected_entry_discount,'Entry net mismatch';

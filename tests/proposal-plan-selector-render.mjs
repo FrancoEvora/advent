@@ -396,3 +396,37 @@ for (const code of ['flex', 'investidor']) {
   }
 }
 console.log('Entry UI: 10/8/6/4/2/0% discounts, actual net entry, separate works discount, preserved financed principal and 0.60% monthly rates.');
+
+const parallelFixture = structuredClone(entryFixture);
+parallelFixture.commerce.policies[0].parameters.proposal_plans.flex.financing_start_rule = 'proposal_plus_30_days';
+const parallelView = harness(parallelFixture);
+parallelView.price(400000);
+parallelView.change('Entrada (%)', 'input', 10);
+let commonFirstDue;
+for (let count = 1; count <= 6; count++) {
+  parallelView.change('Parcelas da entrada', 'select', count);
+  const doc = parallelView.document();
+  assert.equal(doc.plan_terms.financing_start_rule, 'proposal_plus_30_days');
+  assert.equal((Date.parse(doc.plan_terms.first_due) - Date.parse(doc.plan_terms.schedule_reference_date)) / 86400000, 30);
+  commonFirstDue ??= doc.plan_terms.first_due;
+  assert.equal(doc.plan_terms.first_due, commonFirstDue);
+  assert.equal(doc.payment_plan.find(row => row.installment_type === 'mensal').due_date, commonFirstDue);
+  assert.equal(parallelView.field('Primeiro vencimento mensal', 'input').props.readOnly, true);
+  assert.ok(parallelView.html().includes('Conferir o total a pagar em cada mês'));
+  if (count > 1) {
+    assert.equal(doc.payment_plan.find(row => row.installment_type === 'entrada').due_date, commonFirstDue);
+    assert.ok(parallelView.html().includes('data-testid="flex-overlap"'));
+  }
+}
+parallelView.change('Primeiro vencimento mensal', 'input', '2099-01-01');
+assert.equal(parallelView.document().plan_terms.first_due, commonFirstDue);
+parallelView.change('Entrada (%)', 'input', 0);
+assert.equal(parallelView.document().payment_plan.filter(row => row.installment_type === 'entrada').length, 0);
+assert.ok(!parallelView.html().includes('data-testid="flex-overlap"'));
+parallelView.plan('investidor');
+assert.equal(parallelView.document().plan_terms.financing_start_rule, undefined);
+assert.ok(parallelView.document().plan_terms.first_due > commonFirstDue);
+parallelView.plan('safra');
+assert.equal(parallelView.document().plan_terms.first_due, null);
+assert.equal(parallelView.document().plan_terms.financing_start_rule, undefined);
+console.log('Flex starts in 30 days for all six entry counts, locks its monthly date, displays overlap totals and preserves Constructor/Safra.');

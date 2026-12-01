@@ -121,3 +121,18 @@ for (const code of ['flex', 'investidor']) {
   }
 }
 console.log('PDFs separate gross entry, entry discount, net entry and works discounts while preserving the financed balance.');
+
+const parallelQuote = quoteProposalPlan({ baseAmount: 100000, commercialPlan: 'flex', policy: entryPolicy, downCount: 6, downPaymentPercent: 10 });
+const parallelInput = { ...pricingV2Input('flex', parallelQuote), downPayment: parallelQuote.entry_net_amount, downCount: 6, downDue: '2027-03-02', firstDue: '2027-03-02', financingStartRule: 'proposal_plus_30_days', scheduleReferenceDate: '2027-01-31', graceMonths: 0 };
+const parallelRows = buildProposalPlan(parallelInput);
+const parallelDoc = { customer_name: 'Cliente sintético', project_name: 'Projeto de teste', unit_code: 'PARALLEL-TEST', area: 300, commercial_plan: 'flex', sale_price: parallelQuote.net_amount, down_payment: parallelInput.downPayment, balloon_total: parallelInput.balloonTotal, monthly_interest_rate: parallelInput.monthlyRate, indexer: 'IPCA', amortization_method: 'price', plan_terms: { pricing: parallelQuote, financing_start_rule: parallelInput.financingStartRule, schedule_reference_date: parallelInput.scheduleReferenceDate, first_due: parallelInput.firstDue }, payment_plan: parallelRows };
+const parallelFile = path.join(output, 'flex-parallel-start.pdf');
+fs.writeFileSync(parallelFile, await createBrokerProposalPdf(parallelDoc));
+const parallelText = execFileSync('pdftotext', [parallelFile, '-'], { encoding: 'utf8' }).replace(/\s+/g, ' ');
+assert.match(parallelText, /Primeira mensal em 02\/03\/2027, 30 dias após a data da proposta/);
+assert.match(parallelText, /Entrada parcelada e mensais são pagas em paralelo/);
+const firstMonthTotal = parallelRows.filter(row => row.due_date.startsWith('2027-03')).reduce((sum, row) => sum + row.amount, 0);
+assert.ok(parallelText.includes(`Total previsto em 03/2027: ${money.format(firstMonthTotal).replace(/\s+/g, ' ')}`));
+const { proposalFinancingStartDescription } = require('../src/lib/proposal-payment-label.ts');
+assert.equal(proposalFinancingStartDescription({ ...parallelDoc, plan_terms: { pricing: parallelQuote } }), null);
+console.log('PDF records the fixed first due date and the combined first-month commitment; legacy documents keep their saved terms.');

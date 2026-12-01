@@ -14,6 +14,7 @@ export type GeneralProposalTerms = {
   plan: PaymentRow[]; constructionTotal?: number; constructionCount?: number;
   constructionFirstDue?: string; firstBalloonDue?: string;
   commercialQuote?: ProposalCommercialQuote;
+  financingStartRule?: "proposal_plus_30_days"; scheduleReferenceDate?: string;
 };
 
 export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms: GeneralProposalTerms, form: FormData) {
@@ -53,6 +54,7 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
   const client = getSupabase();
   if (!client) throw new Error("Supabase indisponível.");
   const planTerms = {
+    ...(terms.financingStartRule ? { financing_start_rule: terms.financingStartRule, schedule_reference_date: terms.scheduleReferenceDate } : {}),
     first_due: safra || cash ? null : terms.firstDue,
     down_due: downFirstDue,
     balloon_count: balloonCount,

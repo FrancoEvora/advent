@@ -38,6 +38,11 @@ begin
           'balloon_total',0,'construction_count',case when code='investidor' then 1 else 0 end,
           'pricing',jsonb_build_object('calculation_version',2,'commercial_plan',code,'base_amount',base_amount,
             'discount_amount',1,'net_amount',1,'discount_rate',0.99,'entry_discount_version',1,'entry_base_pct',0.1));
+        if code='flex' and policy.parameters#>>'{proposal_plans,flex,financing_start_rule}'='proposal_plus_30_days' then
+          terms:=terms||jsonb_build_object('financing_start_rule','proposal_plus_30_days',
+            'schedule_reference_date',(now() at time zone 'America/Sao_Paulo')::date,
+            'first_due',(now() at time zone 'America/Sao_Paulo')::date+30);
+        end if;
         quote:=private.quote_commercial_proposal_price(policy,terms);
         net_amount:=(quote->>'net_amount')::numeric;
         down_amount:=case when code='a_vista' then net_amount when code in ('flex','investidor') then (quote->>'entry_net_amount')::numeric else round(base_amount*0.1,2) end;
@@ -88,6 +93,11 @@ begin
           assert saved.requires_approval and saved.approval_status='pendente','Negotiated/automatic discount bypassed administrative approval';
         end if;
         reset role;
+        if code='flex' and policy.parameters#>>'{proposal_plans,flex,financing_start_rule}'='proposal_plus_30_days' then
+          assert saved.plan_terms->>'financing_start_rule'='proposal_plus_30_days','Schedule rule lost during save';
+          assert saved.policy_snapshot->'plan_terms'->>'financing_start_rule'='proposal_plus_30_days','Schedule rule lost in snapshot';
+          assert (saved.plan_terms->>'first_due')::date=(now() at time zone 'America/Sao_Paulo')::date+30,'Saved financing postponed';
+        end if;
         assert saved.sale_price=net_amount and saved.discount_amount=greatest(unit_row.list_price-net_amount,0),'Stored total discount differs from stock price versus net';
         assert saved.plan_terms->'pricing'=quote and saved.policy_snapshot->'pricing'=quote and saved.policy_snapshot->'calculation_version'='2'::jsonb,'Canonical pricing snapshot missing or trusted client fields';
         assert saved.policy_snapshot->>'selected_plan'=code and saved.negotiation_policy_id=policy.id,'Plan/base policy identity changed';

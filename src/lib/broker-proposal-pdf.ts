@@ -1,7 +1,7 @@
 import { methodLabels, type AmortizationMethod, type PaymentRow } from "./broker-payment-plan";
 import { proposalCorrectionDescription } from "./proposal-correction";
 import { proposalPlanLabel, type ProposalPlanCode } from "./proposal-plans";
-import { isAnnualSafraProposal, isCashProposal, proposalDiscountDescription, proposalInstallmentLabel, savedBalloonCharges, savedProposalPricing } from "./proposal-payment-label";
+import { isAnnualSafraProposal, isCashProposal, proposalFinancingStartDescription, proposalDiscountDescription, proposalInstallmentLabel, savedBalloonCharges, savedProposalPricing } from "./proposal-payment-label";
 
 export type BrokerProposalDocument = {
   customer_name: string; project_name: string; unit_code: string; area: number;
@@ -63,6 +63,8 @@ export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Prom
     if (pricing.entry_discount_version) line(`Entrada antes do desconto: ${money.format(pricing.entry_base_amount || 0)}. Desconto na entrada: ${money.format(pricing.entry_discount_amount || 0)}. Entrada a pagar: ${money.format(pricing.entry_net_amount || 0)}.`);
     if (discountDescription) line(discountDescription);
   } else line(`Valor do imóvel: ${money.format(doc.sale_price)}`, true, 12);
+  const financingDescription = proposalFinancingStartDescription(doc);
+  if (financingDescription) line(financingDescription, true);
   const investor = doc.commercial_plan === "investidor";
   const annualSafra = isAnnualSafraProposal(doc);
   const cash = isCashProposal(doc);
@@ -95,7 +97,7 @@ export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Prom
   const monthly = doc.payment_plan.filter(row => row.installment_type === "mensal");
   if (monthly.length) line(`${monthly.length} mensais${investor ? " do saldo" : ""}: primeira ${money.format(monthly[0].amount)}; última ${money.format(monthly.at(-1)!.amount)}.`);
   if (!annualSafra && !cash) line(doc.amortization_method === "sacoc" ? "Gradiente: parcela k = (saldo da série mensal / número de parcelas) × (1 + taxa mensal)^k, com k iniciando em 1." : "Price: prestações mensais constantes, calculadas pela equivalência financeira à taxa mensal informada.");
-  line(cash ? "Pagamento integral em uma única parcela, sem juros e sem correção monetária." : annualSafra ? `Plano Safra: ${annualBalloons.length ? `entrada${entryRows.length <= 1 ? " à vista" : " conforme o cronograma"} e saldo em balões anuais` : "pagamento integral na entrada"}, sem juros${entryRows.length <= 1 ? " e sem parcelas mensais" : ""}. Os valores são nominais; a correção monetária pelo índice informado permanece aplicável e sua variação futura não está projetada.` : investor ? "Entrada e obras sem juros. Os balões integram o total das obras e não aumentam o saldo financiado. Confira no cronograma os vencimentos e a eventual coincidência entre entrada e obras. Correções futuras pelo indexador não estão projetadas." : balloonCharges ? "Os balões seguem a mesma taxa mensal do financiamento, com juros compostos até cada vencimento. Os valores de capital e juros estão discriminados no cronograma. A correção monetária pelo índice informado é separada dos juros e sua variação futura não está projetada." : "A entrada segue sua própria taxa e frequência. Balões são nominais. Correções futuras pelo indexador não estão projetadas. A carência apenas posterga datas, sem juros adicionais de carência.");
+  line(cash ? "Pagamento integral em uma única parcela, sem juros e sem correção monetária." : annualSafra ? `Plano Safra: ${annualBalloons.length ? `entrada${entryRows.length <= 1 ? " à vista" : " conforme o cronograma"} e saldo em balões anuais` : "pagamento integral na entrada"}, sem juros${entryRows.length <= 1 ? " e sem parcelas mensais" : ""}. Os valores são nominais; a correção monetária pelo índice informado permanece aplicável e sua variação futura não está projetada.` : investor ? "Entrada e obras sem juros. Os balões integram o total das obras e não aumentam o saldo financiado. Confira no cronograma os vencimentos e a eventual coincidência entre entrada e obras. Correções futuras pelo indexador não estão projetadas." : balloonCharges ? "Os balões seguem a mesma taxa mensal do financiamento, com juros compostos até cada vencimento. Os valores de capital e juros estão discriminados no cronograma. A correção monetária pelo índice informado é separada dos juros e sua variação futura não está projetada." : financingDescription ? "Entrada sem juros; mensais iniciadas em 30 dias, sem carência adicional. Correções futuras pelo indexador não estão projetadas." : "A entrada segue sua própria taxa e frequência. Balões são nominais. Correções futuras pelo indexador não estão projetadas. A carência apenas posterga datas, sem juros adicionais de carência.");
   line("Somente conferência. Não constitui aceite, contrato ou confirmação de reserva. A contratação depende da aprovação da Diretoria, da disponibilidade do lote e da formalização das condições.", true);
   if (doc.conditions_text) { y -= 6; line("Condições solicitadas", true); line(doc.conditions_text); }
   y -= 8; line(`Total nominal do cronograma: ${money.format(doc.payment_plan.reduce((sum, row) => sum + Number(row.amount), 0))}`, true);

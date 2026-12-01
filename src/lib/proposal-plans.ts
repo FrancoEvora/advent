@@ -27,6 +27,7 @@ export type ProposalPlanConfig = {
   entry_discount_max_pct?: number;
   entry_discount_max_installments?: number;
   balloon_interest_mode?: "none" | "compound_monthly";
+  financing_start_rule?: "proposal_plus_30_days";
 };
 
 export type ProposalCommercialQuote = {
@@ -302,12 +303,22 @@ export type ProposalPlanInput = BrokerPlanInput & {
   constructionCount?: number;
   constructionFirstDue?: string;
   firstBalloonDue?: string;
+  financingStartRule?: "proposal_plus_30_days";
+  scheduleReferenceDate?: string;
 };
 
 export function isProposalPlanDate(value: string | undefined): value is string {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T12:00:00Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/** Thirty elapsed days, independent of entry count and calendar month length. */
+export function proposalFlexFirstDue(referenceDate: string | undefined): string {
+  if (!isProposalPlanDate(referenceDate)) return "";
+  const date = new Date(`${referenceDate}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + 30);
+  return date.toISOString().slice(0, 10);
 }
 
 export function proposalPlanMinimumBalanceDate(downDue: string, downCount: number, downFrequencyDays: number, constructionFirstDue?: string, constructionCount = 0): string {
@@ -386,6 +397,8 @@ function buildCashPlan(input: ProposalPlanInput): PaymentRow[] {
 }
 
 function buildVersionedFlexPlan(input: ProposalPlanInput): PaymentRow[] {
+  if (input.financingStartRule === "proposal_plus_30_days"
+    && (!isProposalPlanDate(input.scheduleReferenceDate) || input.firstDue !== proposalFlexFirstDue(input.scheduleReferenceDate) || input.graceMonths !== 0)) return [];
   // A missing quote or version 1 is intentionally byte-for-byte compatible.
   if (input.commercialQuote?.calculation_version !== 2) return buildBrokerPlan(input);
   if (!validInput(input) || input.downPayment + input.balloonTotal > input.salePrice

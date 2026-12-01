@@ -1,4 +1,4 @@
-import { proposalDiscountDescription, savedBalloonCharges, savedProposalPricing, type SavedPaymentSummary } from "@/lib/proposal-payment-label";
+import { proposalFinancingStartDescription, proposalDiscountDescription, savedBalloonCharges, savedProposalPricing, type SavedPaymentSummary } from "@/lib/proposal-payment-label";
 import type {InventoryUnit,NegotiationPolicy,ProposalInstallment,SalesProposal} from "./types";
 export const brl=new Intl.NumberFormat("pt-BR",{style:"currency",currency:"BRL"});
 export const statusLabel:Record<string,string>={disponivel:"Disponível",reservado:"Reservado",vendido:"Vendido",bloqueio_estrategico:"Bloqueio estratégico",bloqueio_comercial:"Bloqueio comercial",indisponivel:"Indisponível",rascunho:"Rascunho",submetida:"Em aprovação",aprovada:"Aprovada",rejeitada:"Rejeitada",enviada:"Enviada",aceita:"Aceita",recusada:"Recusada",expirada:"Expirada",cancelada:"Cancelada",contratada:"Contratada",gerado:"Gerado",assinado:"Assinado",cancelado:"Cancelado"};
@@ -26,7 +26,8 @@ export function proposalCommercialSummaryHtml(proposal: SavedPaymentSummary): st
   const price = pricing ? `<table><tr><th>Preço-base</th><td>${brl.format(pricing.base_amount)}</td><th>${pricing.entry_discount_version ? "Desconto total das etapas" : proposal.commercial_plan === "investidor" ? "Desconto nas obras" : "Desconto do plano"}</th><td>${brl.format(pricing.discount_amount)}</td></tr><tr><th>Valor líquido</th><td colspan="3" class="total">${brl.format(pricing.net_amount)}</td></tr></table>${proposal.commercial_plan === "investidor" ? `<p>Obras antes do desconto: ${brl.format(pricing.construction_base_amount)}. Desconto: ${brl.format(pricing.construction_discount_amount)}. Obras a pagar: ${brl.format(pricing.construction_net_amount)}.</p>` : ""}` : "";
   const balloon = balloons ? `<p><strong>Capital dos balões:</strong> ${brl.format(balloons.principal)} · <strong>Juros dos balões:</strong> ${brl.format(balloons.interest)} · <strong>Total dos balões com juros:</strong> ${brl.format(balloons.total)}.</p><p>Os balões seguem os juros compostos à taxa mensal do financiamento até cada vencimento. A correção monetária pelo índice contratado permanece separada e sua variação futura não está projetada.</p>` : "";
   const entry = pricing?.entry_discount_version ? `<p><strong>Entrada antes do desconto:</strong> ${brl.format(pricing.entry_base_amount || 0)} · <strong>Desconto na entrada:</strong> ${brl.format(pricing.entry_discount_amount || 0)} · <strong>Entrada a pagar:</strong> ${brl.format(pricing.entry_net_amount || 0)}.</p>` : "";
-  return price + entry + (description ? `<p>${escapeHtml(description)}</p>` : "") + balloon;
+  const financing = proposalFinancingStartDescription(proposal);
+  return (financing ? `<p>${escapeHtml(financing)}</p>` : "") + price + entry + (description ? `<p>${escapeHtml(description)}</p>` : "") + balloon;
 }
 
 export function proposalInstallmentChargesHtml(proposal: Pick<SalesProposal, "payment_plan">, number: number): string {

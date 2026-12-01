@@ -1,5 +1,5 @@
 export type AmortizationMethod = "price" | "sacoc";
-export type PaymentRow = { installment_number: number; installment_type: "entrada" | "mensal" | "balao" | "reforco"; due_date: string; amount: number; phase?: "entrada" | "obras" | "saldo" | "safra" };
+export type PaymentRow = { installment_number: number; installment_type: "entrada" | "mensal" | "balao" | "reforco"; due_date: string; amount: number; phase?: "entrada" | "obras" | "saldo" | "safra"; principal_amount?: number; interest_amount?: number };
 export type BrokerPlanInput = {
   salePrice: number; downPayment: number; downCount: number; downDue: string; downRate: number;
   downFrequencyDays: number; months: number; monthlyRate: number; method: AmortizationMethod;

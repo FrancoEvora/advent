@@ -34,7 +34,7 @@ try{
  render();setters[3](400000);html=render();assert.ok(html.includes('40.000,00'),'Entry percentage follows price');
  setters[5](6);setters[7](true);setters[12]('sacoc');html=render();
  for(const label of ['160.000,00','Última:','4º balão','Restaurar']){if(label!=='Restaurar')assert.ok(html.includes(label),label)}
- setters[6](6);html=render();assert.ok(html.includes('Confira os percentuais'),'Invalid balloons on short term cannot submit');
+ setters[6](6);html=render();assert.match(html,/<button(?=[^>]*disabled="")[^>]*>Submeter proposta<\/button>/,'Invalid balloons on short term cannot submit');
 }finally{React.useState=originalState}
 const plan=buildBrokerPlan({salePrice:360000,downPayment:36000,downCount:6,downDue:'2027-01-31',downRate:.0033,downFrequencyDays:30,months:180,monthlyRate:.006,method:'sacoc',firstDue:'2027-07-30',graceMonths:0,balloonTotal:144000,balloonCount:4,balloonFrequency:12});
 canonicalPlan=plan.map((row,index)=>index===0?{...row,amount:row.amount-1}:row);
@@ -85,3 +85,30 @@ assert.equal(writes[0].payload.installments_count,0);
 assert.equal(writes[1].payload.length,1);
 assert.equal(writes[0].payload.plan_terms.first_balloon_due,undefined);
 console.log('Administrative plan identity, exact policy selection, annual Safra without monthly payments, construction phases and authoritative schedule persistence passed');
+
+const {pricingV2Policy,pricingV2Input}=await import('./fixtures/proposal-pricing-v2.mjs');
+const {quoteProposalPlan}=require('../src/lib/proposal-plans.ts');
+for(const code of ['a_vista','safra','investidor','flex']){
+ const quote=quoteProposalPlan({baseAmount:100000,commercialPlan:code,policy:pricingV2Policy,balloonCount:2,constructionCount:1});
+ assert.ok(quote);
+ const input=pricingV2Input(code,quote),schedule=buildProposalPlan(input);assert.ok(schedule.length);
+ const terms={unitId:'unit',leadId:'',policyId:'policy',commercialPlan:code,commercialQuote:quote,price:quote.net_amount,down:input.downPayment,downCount:input.downCount,downFirstDue:input.downDue,months:input.months,balloons:input.balloonTotal,balloonCount:input.balloonCount,firstDue:input.firstDue,method:input.method,constructionCount:input.constructionCount,constructionFirstDue:input.constructionFirstDue,firstBalloonDue:input.firstBalloonDue,plan:schedule};
+ canonicalPlan=schedule;writes.length=0;
+ await saveGeneralProposal(data,{...sales,policies:[pricingV2Policy]},terms,form);
+ assert.deepEqual(writes[0].payload.plan_terms.pricing,quote);
+ assert.equal(writes[0].payload.sale_price,quote.net_amount,'Persist the net price, without applying the discount twice');
+ assert.equal(writes[0].payload.indexer,code==='a_vista'?null:'IPCA');
+ assert.equal(writes[0].payload.installments_count,input.months);
+ assert.equal(writes[1].payload.length,schedule.length);
+ if(code==='a_vista'){
+  assert.equal(writes[0].payload.sale_price,82000);assert.equal(writes[0].payload.down_payment,82000);assert.equal(writes[0].payload.plan_terms.first_due,null);assert.equal(writes[1].payload.length,1);
+ }
+ if(code==='investidor'){
+  assert.equal(writes[0].payload.sale_price,98000);assert.equal(writes[0].payload.down_payment,10000);assert.equal(quote.construction_net_amount,18000);assert.equal(writes[0].payload.monthly_interest_rate,.0085);
+ }
+ if(code==='flex')assert.ok(schedule.some(row=>row.installment_type==='balao'&&row.interest_amount>0));
+ for(const invalid of [{commercialQuote:undefined},{price:quote.net_amount-1},...(code==='a_vista'?[{downCount:2},{plan:[...schedule,schedule[0]]}]:[]),...(code==='safra'?[{down:quote.net_amount,balloons:0,balloonCount:0}]:[])]){
+  writes.length=0;await assert.rejects(()=>saveGeneralProposal(data,{...sales,policies:[pricingV2Policy]},{...terms,...invalid},form));assert.equal(writes.length,0);
+ }
+}
+console.log('V2 administrative persistence: canonical quotes, net prices, upfront-only cash, Safra bounds, construction basis and 240-month Flex interest passed');

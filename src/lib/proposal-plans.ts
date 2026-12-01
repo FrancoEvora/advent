@@ -1,11 +1,12 @@
 import { buildBrokerPlan, calendarMonth, entryDate, roundMoney, type BrokerPlanInput, type PaymentRow } from "./broker-payment-plan.ts";
 import type { CommercialPolicy, InterestTier } from "./commercial-policy.ts";
 
-export type ProposalPlanCode = "flex" | "safra" | "investidor";
+export type ProposalPlanCode = "flex" | "safra" | "investidor" | "a_vista";
 export const proposalPlans: ReadonlyArray<{ id: ProposalPlanCode; title: string; description: string }> = [
   { id: "flex", title: "Plano Flex", description: "Plano convencional, com entrada, parcelas mensais e balões opcionais." },
   { id: "safra", title: "Plano Safra", description: "Entrada à vista e saldo em até quatro balões anuais, sem juros e sem mensalidades." },
   { id: "investidor", title: "Plano Investidor/Construtor", description: "Pagamento em três etapas: entrada, obras e financiamento do saldo." },
+  { id: "a_vista", title: "Pagamento à vista", description: "Pagamento único, sem juros, com desconto conforme a política comercial." },
 ];
 
 export type ProposalPlanConfig = {
@@ -19,6 +20,33 @@ export type ProposalPlanConfig = {
   construction_balloon_count?: number;
   construction_balloon_amount?: number;
   construction_balloon_frequency_months?: number;
+  discount_pct?: number;
+  max_discount_pct?: number;
+  max_balloon_count?: number;
+  construction_discount_max_pct?: number;
+  balloon_interest_mode?: "none" | "compound_monthly";
+};
+
+export type ProposalCommercialQuote = {
+  calculation_version: 1 | 2;
+  commercial_plan: ProposalPlanCode;
+  base_amount: number;
+  discount_rate: number;
+  discount_amount: number;
+  net_amount: number;
+  construction_base_amount: number;
+  construction_discount_rate: number;
+  construction_discount_amount: number;
+  construction_net_amount: number;
+  balloon_interest_mode: "none" | "compound_monthly";
+};
+
+export type ProposalCommercialQuoteInput = {
+  baseAmount: number;
+  commercialPlan: ProposalPlanCode;
+  policy: CommercialPolicy | undefined;
+  balloonCount?: number;
+  constructionCount?: number;
 };
 
 export function proposalPlanLabel(code?: string | null): string {
@@ -39,7 +67,10 @@ export function getProposalPlanConfig(policy: CommercialPolicy | undefined, code
   return { ...configured, enabled: configured.enabled === true } as ProposalPlanConfig;
 }
 
-type InvestorConfig = Required<ProposalPlanConfig>;
+type InvestorConfig = ProposalPlanConfig & Required<Pick<ProposalPlanConfig,
+  "down_payment_pct" | "max_down_payment_installments" | "construction_pct" | "max_construction_installments"
+  | "allowed_terms" | "interest_rate_tiers" | "construction_balloon_count" | "construction_balloon_amount"
+  | "construction_balloon_frequency_months">>;
 function isInvestorConfig(config: ProposalPlanConfig): config is InvestorConfig {
   if (!config.enabled || !isNumberIn(config.down_payment_pct, 0.000001, 1)
     || !isNumberIn(config.construction_pct, 0.000001, 1)
@@ -59,11 +90,134 @@ function isInvestorConfig(config: ProposalPlanConfig): config is InvestorConfig 
     || (config.construction_balloon_amount > 0 && config.construction_balloon_count * config.construction_balloon_frequency_months <= config.max_construction_installments);
 }
 
+function decimalFraction(value: number): [bigint, bigint] {
+  const [coefficient, exponentText] = value.toString().toLowerCase().split("e");
+  const [whole, fractional = ""] = coefficient.split(".");
+  const exponent = Number(exponentText ?? 0) - fractional.length;
+  const one = BigInt(1), ten = BigInt(10);
+  return [BigInt(`${whole}${fractional}`) * (exponent > 0 ? ten ** BigInt(exponent) : one),
+    exponent < 0 ? ten ** BigInt(-exponent) : one];
+}
+
+// Round a decimal percentage and a linear term fraction only once, at the cent.
+// BigInt avoids binary floating point moving exact half-cent boundaries, and no
+// rounded display rate is ever reused to calculate the monetary discount.
+function percentageAmount(amount: number, rate: number, numerator = 1, denominator = 1): number {
+  const [rateNumerator, rateDenominator] = decimalFraction(rate);
+  const two = BigInt(2);
+  const cents = BigInt(Math.round(roundMoney(amount) * 100));
+  const scaled = cents * rateNumerator * BigInt(numerator);
+  const divisor = rateDenominator * BigInt(denominator);
+  return Number((scaled * two + divisor) / (divisor * two)) / 100;
+}
+
+/** Percentage points, not a fraction: 10 means 10%. Money inputs are rounded to cents first. */
+export function proposalPercentageAmount(amount: number, percent: number): number {
+  if (!isNumberIn(amount, 0, 1e9) || !isNumberIn(percent, 0, 100)) return NaN;
+  return percentageAmount(amount, percent, 1, 100);
+}
+
+function cumulativeShare(amount: number, index: number, count: number): number {
+  const cents = BigInt(Math.round(roundMoney(amount) * 100));
+  const divisor = BigInt(count), two = BigInt(2);
+  const cumulative = (position: number) => (cents * BigInt(position) * two + divisor) / (divisor * two);
+  return Number(cumulative(index + 1) - cumulative(index)) / 100;
+}
+
+function compoundedAmount(amount: number, rate: number, months: number): number {
+  const [rateNumerator, rateDenominator] = decimalFraction(rate);
+  const cents = BigInt(Math.round(roundMoney(amount) * 100));
+  const term = BigInt(months), two = BigInt(2);
+  const scaled = cents * (rateDenominator + rateNumerator) ** term;
+  const divisor = rateDenominator ** term;
+  return Number((scaled * two + divisor) / (divisor * two)) / 100;
+}
+
+export function quoteProposalPlan(input: ProposalCommercialQuoteInput): ProposalCommercialQuote | undefined {
+  if (!isNumberIn(input.baseAmount, 0.01, 1e9)) return undefined;
+  const config = getProposalPlanConfig(input.policy, input.commercialPlan);
+  if (!config?.enabled) return undefined;
+  const configuredVersion = input.policy?.parameters?.proposal_calculation_version;
+  if (configuredVersion !== undefined && configuredVersion !== 1 && configuredVersion !== 2) return undefined;
+  const version = configuredVersion === 2 ? 2 : 1;
+  const base = roundMoney(input.baseAmount);
+  let discountRate = 0, discountAmount = 0, constructionBase = 0, constructionRate = 0, constructionDiscount = 0;
+  let balloonInterestMode: ProposalCommercialQuote["balloon_interest_mode"] = "none";
+
+  if (input.commercialPlan === "a_vista") {
+    if (version !== 2 || !isNumberIn(config.discount_pct, 0, 1)) return undefined;
+    discountRate = config.discount_pct;
+    discountAmount = percentageAmount(base, discountRate);
+  } else if (input.commercialPlan === "safra") {
+    if (version === 2) {
+      if (!isIntegerIn(config.max_balloon_count, 2, 4) || !isNumberIn(config.max_discount_pct, 0, 1)
+        || !isIntegerIn(input.balloonCount, 1, config.max_balloon_count)) return undefined;
+      const numerator = config.max_balloon_count - input.balloonCount;
+      const denominator = config.max_balloon_count - 1;
+      discountRate = config.max_discount_pct * numerator / denominator;
+      discountAmount = percentageAmount(base, config.max_discount_pct, numerator, denominator);
+    }
+  } else if (input.commercialPlan === "investidor") {
+    if (!isInvestorConfig(config) || !isIntegerIn(input.constructionCount, 1, config.max_construction_installments)) return undefined;
+    constructionBase = percentageAmount(base, config.construction_pct);
+    if (version === 2) {
+      if (config.max_construction_installments < 2 || !isNumberIn(config.construction_discount_max_pct, 0, 1)) return undefined;
+      const numerator = config.max_construction_installments - input.constructionCount;
+      const denominator = config.max_construction_installments - 1;
+      constructionRate = config.construction_discount_max_pct * numerator / denominator;
+      constructionDiscount = percentageAmount(constructionBase, config.construction_discount_max_pct, numerator, denominator);
+      discountRate = constructionRate * config.construction_pct;
+      discountAmount = constructionDiscount;
+    }
+  } else if (input.commercialPlan === "flex") {
+    if (version === 2) {
+      if (config.balloon_interest_mode !== "compound_monthly") return undefined;
+      balloonInterestMode = config.balloon_interest_mode;
+    }
+  } else return undefined;
+
+  const net = roundMoney(base - discountAmount);
+  if (net <= 0) return undefined;
+  return {
+    calculation_version: version, commercial_plan: input.commercialPlan,
+    base_amount: base, discount_rate: discountRate, discount_amount: discountAmount, net_amount: net,
+    construction_base_amount: constructionBase, construction_discount_rate: constructionRate,
+    construction_discount_amount: constructionDiscount, construction_net_amount: roundMoney(constructionBase - constructionDiscount),
+    balloon_interest_mode: balloonInterestMode,
+  };
+}
+
 export function getProposalPlanPolicy<T extends CommercialPolicy>(policy: T | undefined, code: ProposalPlanCode): T | undefined {
   if (!policy) return undefined;
   const config = getProposalPlanConfig(policy, code);
   if (!config?.enabled) return undefined;
-  if (code === "flex") return policy;
+  const version = policy.parameters?.proposal_calculation_version;
+  if (version !== undefined && version !== 1 && version !== 2) return undefined;
+  if (code === "flex") return version === 2 && config.balloon_interest_mode !== "compound_monthly" ? undefined : policy;
+  if (code === "a_vista") {
+    if (policy.parameters?.proposal_calculation_version !== 2 || !isNumberIn(config.discount_pct, 0, 1)) return undefined;
+    return {
+      ...policy,
+      min_down_payment_pct: 1,
+      monthly_interest_rate: 0,
+      down_payment_interest_rate: 0,
+      max_down_payment_installments: 1,
+      allow_down_payment_installments: false,
+      max_installments: 0,
+      grace_months: 0,
+      indexer: null,
+      balloon_limit_pct: 0,
+      parameters: {
+        ...policy.parameters,
+        interest_rate_tiers: [],
+        allowed_terms: [],
+        down_payment_options: [{ installments: 1, monthly_interest_rate: 0 }],
+        annual_balloon_max_count: 0,
+      },
+    };
+  }
+  if (code === "safra" && version === 2 && (!isIntegerIn(config.max_balloon_count, 2, 4)
+    || !isNumberIn(config.max_discount_pct, 0, 1))) return undefined;
   if (code === "safra") return {
     ...policy,
     monthly_interest_rate: 0,
@@ -79,10 +233,11 @@ export function getProposalPlanPolicy<T extends CommercialPolicy>(policy: T | un
       interest_rate_tiers: [],
       allowed_terms: [],
       down_payment_options: [{ installments: 1, monthly_interest_rate: 0 }],
-      annual_balloon_max_count: 4,
+      annual_balloon_max_count: isIntegerIn(config.max_balloon_count, 2, 4) ? config.max_balloon_count : 4,
     },
   };
-  if (code !== "investidor" || !isInvestorConfig(config)) return undefined;
+  if (code !== "investidor" || !isInvestorConfig(config)
+    || (version === 2 && (config.max_construction_installments < 2 || !isNumberIn(config.construction_discount_max_pct, 0, 1)))) return undefined;
   const terms = [...config.allowed_terms].sort((a, b) => a - b);
   const tiers = config.interest_rate_tiers.map(tier => ({ ...tier })).sort((a, b) => a.max_installments - b.max_installments);
   return {
@@ -109,6 +264,8 @@ export function getProposalPlanPolicy<T extends CommercialPolicy>(policy: T | un
 
 export type ProposalPlanInput = BrokerPlanInput & {
   commercialPlan: ProposalPlanCode;
+  /** salePrice and constructionTotal are already net; never apply this quote twice. */
+  commercialQuote?: ProposalCommercialQuote;
   constructionTotal?: number;
   constructionCount?: number;
   constructionFirstDue?: string;
@@ -151,6 +308,61 @@ function validInput(input: BrokerPlanInput): boolean {
 
 const validRows = (rows: PaymentRow[]) => rows.every(row => isProposalPlanDate(row.due_date) && isNumberIn(row.amount, 0, 1e12));
 
+function quoteMatchesInput(input: ProposalPlanInput): boolean {
+  const quote = input.commercialQuote;
+  if (!quote) return true;
+  const money = [quote.base_amount, quote.discount_amount, quote.net_amount, quote.construction_base_amount,
+    quote.construction_discount_amount, quote.construction_net_amount];
+  if ((quote.calculation_version !== 1 && quote.calculation_version !== 2) || quote.commercial_plan !== input.commercialPlan
+    || !money.every(value => isNumberIn(value, 0, 1e9) && roundMoney(value) === value)
+    || quote.base_amount <= 0 || quote.net_amount <= 0
+    || !isNumberIn(quote.discount_rate, 0, 1) || !isNumberIn(quote.construction_discount_rate, 0, 1)
+    || roundMoney(quote.base_amount - quote.discount_amount) !== quote.net_amount
+    || roundMoney(quote.construction_base_amount - quote.construction_discount_amount) !== quote.construction_net_amount
+    || quote.construction_base_amount > quote.base_amount
+    || roundMoney(input.salePrice) !== quote.net_amount) return false;
+  if (quote.calculation_version === 1 && (quote.discount_amount !== 0 || quote.construction_discount_amount !== 0
+    || quote.balloon_interest_mode !== "none")) return false;
+  if (input.commercialPlan === "investidor") {
+    if (roundMoney(input.constructionTotal ?? NaN) !== quote.construction_net_amount
+      || quote.discount_amount !== quote.construction_discount_amount) return false;
+  } else if (quote.construction_base_amount !== 0 || quote.construction_discount_amount !== 0
+    || quote.construction_net_amount !== 0 || quote.construction_discount_rate !== 0) return false;
+  if (input.commercialPlan === "flex") return quote.discount_amount === 0 && quote.discount_rate === 0
+    && quote.balloon_interest_mode === (quote.calculation_version === 2 ? "compound_monthly" : "none");
+  return quote.balloon_interest_mode === "none";
+}
+
+function buildCashPlan(input: ProposalPlanInput): PaymentRow[] {
+  if (input.commercialQuote?.calculation_version !== 2 || input.method !== "price"
+    || input.months !== 0 || input.downCount !== 1 || input.downRate !== 0 || input.monthlyRate !== 0
+    || input.graceMonths !== 0 || input.balloonCount !== 0 || input.balloonTotal !== 0
+    || !isProposalPlanDate(input.downDue) || !isNumberIn(input.downPayment, 0.01, 1e9)
+    || roundMoney(input.downPayment) !== input.commercialQuote.net_amount) return [];
+  return [{ installment_number: 1, installment_type: "entrada", phase: "entrada", due_date: input.downDue,
+    amount: input.commercialQuote.net_amount }];
+}
+
+function buildVersionedFlexPlan(input: ProposalPlanInput): PaymentRow[] {
+  // A missing quote or version 1 is intentionally byte-for-byte compatible.
+  if (input.commercialQuote?.calculation_version !== 2) return buildBrokerPlan(input);
+  if (!validInput(input) || input.downPayment + input.balloonTotal > input.salePrice
+    || input.balloonCount * input.balloonFrequency > input.months) return [];
+  let balloonIndex = 0, entryIndex = 0;
+  const rows = buildBrokerPlan(input).map(row => {
+    if (row.installment_type === "entrada" && input.downRate === 0) {
+      return { ...row, amount: cumulativeShare(input.downPayment, entryIndex++, input.downCount) };
+    }
+    if (row.installment_type !== "balao") return row;
+    // Grace postpones dates only, matching the existing monthly financing rule.
+    const principal = cumulativeShare(input.balloonTotal, balloonIndex, input.balloonCount);
+    const months = ++balloonIndex * input.balloonFrequency;
+    const amount = compoundedAmount(principal, input.monthlyRate, months);
+    return { ...row, amount, principal_amount: principal, interest_amount: roundMoney(amount - principal) };
+  });
+  return validRows(rows) ? rows : [];
+}
+
 function buildSafraPlan(input: ProposalPlanInput): PaymentRow[] {
   if (!isNumberIn(input.salePrice, 0.01, 1e9) || !isNumberIn(input.downPayment, 0, input.salePrice)
     || !isNumberIn(input.balloonTotal, 0, input.salePrice) || !isIntegerIn(input.downCount, 1, 36)
@@ -164,6 +376,7 @@ function buildSafraPlan(input: ProposalPlanInput): PaymentRow[] {
   const balance = roundMoney(price - down);
   const downCount = down > 0 ? input.downCount : 1;
   if (down > 0 && downCount !== 1) return [];
+  if (input.commercialQuote?.calculation_version === 2 && balance <= 0) return [];
   if (roundMoney(input.balloonTotal) !== balance || (balance > 0 ? input.balloonCount < 1 : input.balloonCount !== 0)) return [];
   if (balance > 0 && (!isProposalPlanDate(input.firstBalloonDue)
     || input.firstBalloonDue < proposalPlanMinimumBalanceDate(input.downDue, downCount, input.downFrequencyDays))) return [];
@@ -176,15 +389,17 @@ function buildSafraPlan(input: ProposalPlanInput): PaymentRow[] {
   const balloonRows: PaymentRow[] = Array.from({ length: input.balloonCount }, (_, i) => ({
     installment_number: 0, installment_type: "balao", phase: "safra",
     due_date: calendarMonth(input.firstBalloonDue!, i * 12),
-    amount: roundMoney(roundMoney(balance * (i + 1) / input.balloonCount) - roundMoney(balance * i / input.balloonCount)),
+    amount: input.commercialQuote?.calculation_version === 2 ? cumulativeShare(balance, i, input.balloonCount)
+      : roundMoney(roundMoney(balance * (i + 1) / input.balloonCount) - roundMoney(balance * i / input.balloonCount)),
   }));
   const rows = [...entryRows, ...balloonRows].map((row, index) => ({ ...row, installment_number: index + 1 }));
   return validRows(rows) && roundMoney(rows.reduce((total, row) => total + row.amount, 0)) === price ? rows : [];
 }
 
 export function buildProposalPlan(input: ProposalPlanInput): PaymentRow[] {
-  // Deliberately keep legacy schedules, ordering and rounding byte-for-byte compatible.
-  if (input.commercialPlan === "flex") return buildBrokerPlan(input);
+  if (!quoteMatchesInput(input)) return [];
+  if (input.commercialPlan === "flex") return buildVersionedFlexPlan(input);
+  if (input.commercialPlan === "a_vista") return buildCashPlan(input);
   if (input.commercialPlan === "safra") return buildSafraPlan(input);
   if (!validInput(input) || input.method !== "price") return [];
 
@@ -198,20 +413,24 @@ export function buildProposalPlan(input: ProposalPlanInput): PaymentRow[] {
     || (input.balloonCount > 0 && input.balloonCount * input.balloonFrequency > constructionCount)
     || input.firstDue < proposalPlanMinimumBalanceDate(input.downDue, input.downCount, input.downFrequencyDays, constructionFirstDue, constructionCount)) return [];
 
+  const version2 = input.commercialQuote?.calculation_version === 2;
   const entryRows = buildBrokerPlan({ ...input, salePrice: input.downPayment, months: 0, balloonTotal: 0, balloonCount: 0 })
-    .map(row => ({ ...row, phase: "entrada" as const }));
+    .map((row, i) => ({ ...row, phase: "entrada" as const,
+      amount: version2 ? cumulativeShare(input.downPayment, i, input.downCount) : row.amount }));
   const workPrincipal = roundMoney(constructionTotal - input.balloonTotal);
   const workRows: PaymentRow[] = Array.from({ length: constructionCount }, (_, i) => ({
     installment_number: 0, installment_type: "reforco", phase: "obras",
     due_date: calendarMonth(constructionFirstDue, i),
-    amount: roundMoney(roundMoney(workPrincipal * (i + 1) / constructionCount) - roundMoney(workPrincipal * i / constructionCount)),
+    amount: version2 ? cumulativeShare(workPrincipal, i, constructionCount)
+      : roundMoney(roundMoney(workPrincipal * (i + 1) / constructionCount) - roundMoney(workPrincipal * i / constructionCount)),
   }));
   const balanceRows = buildBrokerPlan({ ...input, salePrice: roundMoney(input.salePrice - input.downPayment - constructionTotal), downPayment: 0, downCount: 1, balloonTotal: 0, balloonCount: 0 })
     .map(row => ({ ...row, phase: "saldo" as const }));
   const balloons: PaymentRow[] = Array.from({ length: input.balloonCount }, (_, i) => ({
     installment_number: 0, installment_type: "balao", phase: "obras",
     due_date: calendarMonth(constructionFirstDue, (i + 1) * input.balloonFrequency - 1),
-    amount: roundMoney(roundMoney(input.balloonTotal * (i + 1) / input.balloonCount) - roundMoney(input.balloonTotal * i / input.balloonCount)),
+    amount: version2 ? cumulativeShare(input.balloonTotal, i, input.balloonCount)
+      : roundMoney(roundMoney(input.balloonTotal * (i + 1) / input.balloonCount) - roundMoney(input.balloonTotal * i / input.balloonCount)),
   }));
   const rows = [...entryRows, ...workRows, ...balanceRows, ...balloons].map((row, index) => ({ ...row, installment_number: index + 1 }));
   return validRows(rows) ? rows : [];

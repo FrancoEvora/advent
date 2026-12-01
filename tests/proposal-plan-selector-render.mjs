@@ -180,6 +180,121 @@ for (const code of ["safra", "investidor"]) assert.equal(legacyView.find(node =>
 assert.equal(legacyView.document().commercial_plan, "flex");
 console.log("Unconfigured variants remain disabled while existing Flex policies work");
 
+const v2Fixture = fixture();
+const v2Policy = v2Fixture.commerce.policies[0];
+v2Policy.max_installments = 240;
+Object.assign(v2Policy.parameters, {
+  proposal_calculation_version: 2,
+  interest_rate_tiers: [
+    { max_installments: 96, monthly_interest_rate: 0.0033 },
+    { max_installments: 120, monthly_interest_rate: 0.005 },
+    { max_installments: 180, monthly_interest_rate: 0.006 },
+    { max_installments: 240, monthly_interest_rate: 0.0085 },
+  ],
+  down_payment_options: [{ installments: 3, monthly_interest_rate: 0 }, { installments: 6, monthly_interest_rate: 0.0033 }],
+});
+Object.assign(v2Policy.parameters.proposal_plans.flex, { balloon_interest_mode: "compound_monthly" });
+Object.assign(v2Policy.parameters.proposal_plans.safra, { max_balloon_count: 4, max_discount_pct: 0.1 });
+Object.assign(v2Policy.parameters.proposal_plans.investidor, {
+  construction_discount_max_pct: 0.1, allowed_terms: [120, 180, 240],
+  interest_rate_tiers: [{ max_installments: 120, monthly_interest_rate: 0.005 }, { max_installments: 180, monthly_interest_rate: 0.0075 }, { max_installments: 240, monthly_interest_rate: 0.0085 }],
+});
+v2Policy.parameters.proposal_plans.a_vista = { enabled: true, discount_pct: 0.18 };
+const currentView = harness(v2Fixture);
+currentView.price(400000);
+currentView.plan("a_vista");
+assert.equal(currentView.document().sale_price, 328000);
+assert.equal(currentView.document().plan_terms.pricing.discount_amount, 72000);
+assert.equal(currentView.document().indexer, null);
+assert.equal(currentView.document().payment_plan.length, 1);
+assert.equal(currentView.document().payment_plan[0].amount, 328000);
+assert.ok(!currentView.html().includes('aria-label="Sistema de amortização"'));
+assert.ok(!currentView.html().includes("0 mensais"));
+assert.ok(!currentView.html().includes('data-testid="balloon-total"'));
+
+currentView.plan("safra");
+currentView.change("Entrada (%)", "input", 10);
+for (const [count, net, discount] of [[1, 360000, 40000], [2, 373333.33, 26666.67], [3, 386666.67, 13333.33], [4, 400000, 0]]) {
+  currentView.change("Quantidade de balões", "select", count);
+  const doc = currentView.document();
+  assert.equal(doc.sale_price, net);
+  assert.equal(doc.plan_terms.pricing.discount_amount, discount);
+  assert.equal(doc.down_payment, Math.round(net * 10) / 100);
+  assert.equal(doc.payment_plan.filter(row => row.installment_type === "balao").length, count);
+  assert.equal(Number(doc.payment_plan.reduce((sum, row) => sum + row.amount, 0).toFixed(2)), net);
+}
+currentView.change("Entrada (%)", "input", "");
+assert.equal(currentView.field("Entrada (%)", "input").props.value, "", "Deleting zero must leave the field empty");
+assert.throws(() => currentView.document(), /Revise/);
+assert.equal(currentView.find(node => node.type === "button" && node.props.className === "primary").props.disabled, true);
+currentView.change("Entrada (%)", "input", "12.5");
+assert.equal(currentView.document().down_payment, 50000);
+currentView.change("Entrada (%)", "input", 100);
+assert.throws(() => currentView.document(), /Revise/);
+assert.ok(currentView.html().includes("selecione Pagamento à vista"));
+
+currentView.plan("investidor");
+assert.deepEqual([...walk(currentView.field("Parcelas do saldo", "select").props.children)].map(node => node.props.value), [120, 180, 240]);
+assert.equal(currentView.document().monthly_interest_rate, 0.0085);
+currentView.change("Parcelas durante as obras", "select", 1);
+const constructionDoc = currentView.document();
+assert.equal(constructionDoc.plan_terms.pricing.base_amount, 400000);
+assert.equal(constructionDoc.sale_price, 392000);
+assert.equal(constructionDoc.down_payment, 40000);
+assert.equal(constructionDoc.plan_terms.construction_total, 72000);
+assert.equal(constructionDoc.plan_terms.pricing.construction_discount_amount, 8000);
+assert.equal(constructionDoc.payment_plan.find(row => row.installment_type === "mensal").amount, 2739.27);
+assert.ok(!currentView.html().includes('value="sacoc"'));
+currentView.change("Parcelas durante as obras", "select", 24);
+assert.equal(currentView.document().sale_price, 400000);
+assert.equal(currentView.document().plan_terms.construction_total, 80000);
+
+currentView.plan("flex");
+assert.equal(currentView.document().monthly_interest_rate, 0.0085);
+assert.equal(currentView.document().payment_plan.filter(row => row.installment_type === "mensal").length, 240);
+currentView.change("Entrada (%)", "input", "");
+assert.equal(currentView.field("Entrada (%)", "input").props.value, "");
+assert.throws(() => currentView.document(), /Revise/);
+currentView.change("Entrada (%)", "input", "0");
+assert.equal(currentView.document().down_payment, 0);
+currentView.toggle();
+currentView.change("Percentual total em balões (%)", "input", "");
+assert.equal(currentView.field("Percentual total em balões (%)", "input").props.value, "");
+assert.throws(() => currentView.document(), /Revise/);
+assert.equal(currentView.find(node => node.type === "button" && node.props.className === "primary").props.disabled, true);
+currentView.change("Percentual total em balões (%)", "input", "20");
+const flexDoc = currentView.document();
+assert.equal(flexDoc.balloon_total, 80000);
+const flexBalloons = flexDoc.payment_plan.filter(row => row.installment_type === "balao");
+assert.equal(flexBalloons[0].principal_amount, 20000);
+assert.equal(flexBalloons[0].amount, 22138.12);
+assert.equal(flexBalloons[0].interest_amount, 2138.12);
+assert.ok(flexBalloons.at(-1).amount > flexBalloons[0].amount);
+assert.equal(flexBalloons.reduce((sum, row) => sum + row.principal_amount, 0), flexDoc.balloon_total);
+assert.ok(currentView.html().includes("Juros dos balões"));
+assert.ok(!currentView.html().includes("Balões nominais"));
+assert.equal(flexDoc.plan_terms.pricing.discount_amount, 0);
+console.log("V2 UI applies cash/Safra/works discounts once, preserves base allocations, offers 240 months and compounds Flex balloons; cleared percentages stay editable and cannot submit until valid");
+
+const reducedSafraFixture = structuredClone(v2Fixture);
+reducedSafraFixture.commerce.policies[0].parameters.proposal_plans.safra.max_balloon_count = 2;
+const reducedSafraView = harness(reducedSafraFixture);
+reducedSafraView.plan("safra");
+assert.equal(reducedSafraView.field("Quantidade de balões", "select").props.value, 2);
+assert.deepEqual([...walk(reducedSafraView.field("Quantidade de balões", "select").props.children)].map(node => node.props.value), [1, 2]);
+assert.equal(reducedSafraView.document().plan_terms.pricing.discount_amount, 0);
+reducedSafraView.change("Quantidade de balões", "select", 1);
+assert.equal(reducedSafraView.document().plan_terms.pricing.discount_rate, 0.1);
+console.log("Safra respects a lower annual-balloon cap saved in the policy editor");
+
+currentView.price(400000.35);
+currentView.plan("investidor");
+assert.equal(currentView.document().down_payment, 40000.04, "Entry percentages must match the server's decimal rounding");
+currentView.price(399000.10);
+currentView.plan("safra");
+assert.deepEqual(currentView.document().payment_plan.filter(row => row.installment_type === "balao").map(row => row.amount), [99750.03, 99750.02, 99750.03, 99750.02]);
+console.log("V2 percentages and per-row annual allocations preserve the server's exact cent values");
+
 // Investor snapshots expose the server's canonical post-construction principal
 // separately from the work stage, including its nominal balloons.
 const originalLoad = Module._load, originalState = React.useState;

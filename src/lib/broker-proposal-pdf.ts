@@ -1,12 +1,12 @@
 import { methodLabels, type AmortizationMethod, type PaymentRow } from "./broker-payment-plan";
 import { proposalCorrectionDescription } from "./proposal-correction";
 import { proposalPlanLabel, type ProposalPlanCode } from "./proposal-plans";
-import { isAnnualSafraProposal, proposalInstallmentLabel } from "./proposal-payment-label";
+import { isAnnualSafraProposal, isCashProposal, proposalDiscountDescription, proposalInstallmentLabel, savedBalloonCharges, savedProposalPricing } from "./proposal-payment-label";
 
 export type BrokerProposalDocument = {
   customer_name: string; project_name: string; unit_code: string; area: number;
-  proposal_number?: string; sale_price: number; down_payment: number; balloon_total: number;
-  monthly_interest_rate: number; indexer: string; amortization_method: AmortizationMethod;
+  proposal_number?: string; list_price?: number; sale_price: number; down_payment: number; balloon_total: number;
+  monthly_interest_rate: number; indexer: string | null; amortization_method: AmortizationMethod;
   commercial_plan?: ProposalPlanCode; plan_terms?: Record<string, unknown>;
   payment_plan: PaymentRow[]; conditions_text?: string | null;
 };
@@ -55,39 +55,54 @@ export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Prom
   line(`Empreendimento: ${doc.project_name}`);
   line(`Lote: ${doc.unit_code}  |  Área: ${doc.area} m²`);
   line(`Modalidade: ${proposalPlanLabel(doc.commercial_plan)}`, true);
-  line(`Valor do imóvel: ${money.format(doc.sale_price)}`, true, 12);
+  const pricing = savedProposalPricing(doc), balloonCharges = savedBalloonCharges(doc), discountDescription = proposalDiscountDescription(doc);
+  if (pricing) {
+    line(`Preço-base: ${money.format(pricing.base_amount)}`);
+    line(`${doc.commercial_plan === "investidor" ? "Desconto nas obras" : "Desconto do plano"}: ${money.format(pricing.discount_amount)}`);
+    line(`Valor líquido do imóvel: ${money.format(pricing.net_amount)}`, true, 12);
+    if (discountDescription) line(discountDescription);
+  } else line(`Valor do imóvel: ${money.format(doc.sale_price)}`, true, 12);
   const investor = doc.commercial_plan === "investidor";
   const annualSafra = isAnnualSafraProposal(doc);
+  const cash = isCashProposal(doc);
   const entryRows = doc.payment_plan.filter(row => row.installment_type === "entrada");
   const annualBalloons = doc.payment_plan.filter(row => row.installment_type === "balao");
   const construction = doc.payment_plan.filter(row => row.installment_type === "reforco");
-  const constructionTotal = investor ? Number(doc.plan_terms?.construction_total ?? construction.reduce((sum, row) => sum + row.amount, 0) + doc.balloon_total) : 0;
-  line(`${annualSafra && entryRows.length === 1 ? "Entrada à vista" : "Entrada"}: ${money.format(doc.down_payment)}`);
+  const constructionTotal = investor ? Number(pricing?.construction_net_amount ?? doc.plan_terms?.construction_total ?? construction.reduce((sum, row) => sum + row.amount, 0) + doc.balloon_total) : 0;
+  if (!cash) line(`${annualSafra && entryRows.length === 1 ? "Entrada à vista" : "Entrada"}: ${money.format(doc.down_payment)}`);
   if (investor) {
-    line(`Durante as obras: ${money.format(constructionTotal)} sem juros, incluindo ${money.format(doc.balloon_total)} em balões.`, true);
-    if (construction.length) line(`${construction.length} parcelas de obras: primeira ${money.format(construction[0].amount)}; última ${money.format(construction.at(-1)!.amount)}.`);
+    if (pricing) line(`Obras antes do desconto: ${money.format(pricing.construction_base_amount)}. Desconto: ${money.format(pricing.construction_discount_amount)}.`);
+    line(`Durante as obras: ${money.format(constructionTotal)} sem juros${doc.balloon_total > 0 ? `, incluindo ${money.format(doc.balloon_total)} em balões` : ""}.`, true);
+    if (construction.length) line(construction.length === 1 ? `1 parcela de obras de ${money.format(construction[0].amount)}.` : `${construction.length} parcelas de obras: primeira ${money.format(construction[0].amount)}; última ${money.format(construction.at(-1)!.amount)}.`);
     line(`Saldo a financiar após as obras: ${money.format(doc.sale_price - doc.down_payment - constructionTotal)}`, true);
+  } else if (cash) {
+    line(`Pagamento único à vista: ${money.format(doc.sale_price)}, sem juros.`, true);
   } else if (annualSafra) {
     line(annualBalloons.length ? `Saldo em ${annualBalloons.length} ${annualBalloons.length === 1 ? "balão anual" : "balões anuais"}: ${money.format(doc.balloon_total)}, sem juros.` : "Pagamento integral na entrada, sem juros.", true);
+  } else if (balloonCharges) {
+    line(`Capital dos balões: ${money.format(balloonCharges.principal)}`);
+    line(`Juros dos balões: ${money.format(balloonCharges.interest)}`);
+    line(`Total dos balões com juros: ${money.format(balloonCharges.total)}`, true);
   } else {
     line(`Balões nominais${doc.commercial_plan === "safra" ? " de safra" : ""}: ${money.format(doc.balloon_total)}`);
   }
-  if (!annualSafra) {
+  if (!annualSafra && !cash) {
     line(`Sistema: ${methodLabels[doc.amortization_method]}`, true);
     line(`Taxa de juros mensal: ${(doc.monthly_interest_rate * 100).toLocaleString("pt-BR", { maximumFractionDigits: 5 })}%`);
   }
-  line(`Índice de correção monetária: ${proposalCorrectionDescription(doc.indexer)}`, true);
+  if (!cash) line(`Índice de correção monetária: ${proposalCorrectionDescription(doc.indexer)}`, true);
   const monthly = doc.payment_plan.filter(row => row.installment_type === "mensal");
   if (monthly.length) line(`${monthly.length} mensais${investor ? " do saldo" : ""}: primeira ${money.format(monthly[0].amount)}; última ${money.format(monthly.at(-1)!.amount)}.`);
-  if (!annualSafra) line(doc.amortization_method === "sacoc" ? "Gradiente: parcela k = (saldo da série mensal / número de parcelas) × (1 + taxa mensal)^k, com k iniciando em 1." : "Price: prestações mensais constantes, calculadas pela equivalência financeira à taxa mensal informada.");
-  line(annualSafra ? `Plano Safra: ${annualBalloons.length ? `entrada${entryRows.length <= 1 ? " à vista" : " conforme o cronograma"} e saldo em balões anuais` : "pagamento integral na entrada"}, sem juros${entryRows.length <= 1 ? " e sem parcelas mensais" : ""}. Os valores são nominais; a correção monetária pelo índice informado permanece aplicável e sua variação futura não está projetada.` : investor ? "Entrada e obras sem juros. Os balões integram o total das obras e não aumentam o saldo financiado. Confira no cronograma os vencimentos e a eventual coincidência entre entrada e obras. Correções futuras pelo indexador não estão projetadas." : "A entrada segue sua própria taxa e frequência. Balões são nominais. Correções futuras pelo indexador não estão projetadas. A carência apenas posterga datas, sem juros adicionais de carência.");
+  if (!annualSafra && !cash) line(doc.amortization_method === "sacoc" ? "Gradiente: parcela k = (saldo da série mensal / número de parcelas) × (1 + taxa mensal)^k, com k iniciando em 1." : "Price: prestações mensais constantes, calculadas pela equivalência financeira à taxa mensal informada.");
+  line(cash ? "Pagamento integral em uma única parcela, sem juros e sem correção monetária." : annualSafra ? `Plano Safra: ${annualBalloons.length ? `entrada${entryRows.length <= 1 ? " à vista" : " conforme o cronograma"} e saldo em balões anuais` : "pagamento integral na entrada"}, sem juros${entryRows.length <= 1 ? " e sem parcelas mensais" : ""}. Os valores são nominais; a correção monetária pelo índice informado permanece aplicável e sua variação futura não está projetada.` : investor ? "Entrada e obras sem juros. Os balões integram o total das obras e não aumentam o saldo financiado. Confira no cronograma os vencimentos e a eventual coincidência entre entrada e obras. Correções futuras pelo indexador não estão projetadas." : balloonCharges ? "Os balões seguem a mesma taxa mensal do financiamento, com juros compostos até cada vencimento. Os valores de capital e juros estão discriminados no cronograma. A correção monetária pelo índice informado é separada dos juros e sua variação futura não está projetada." : "A entrada segue sua própria taxa e frequência. Balões são nominais. Correções futuras pelo indexador não estão projetadas. A carência apenas posterga datas, sem juros adicionais de carência.");
   line("Somente conferência. Não constitui aceite, contrato ou confirmação de reserva. A contratação depende da aprovação da Diretoria, da disponibilidade do lote e da formalização das condições.", true);
   if (doc.conditions_text) { y -= 6; line("Condições solicitadas", true); line(doc.conditions_text); }
   y -= 8; line(`Total nominal do cronograma: ${money.format(doc.payment_plan.reduce((sum, row) => sum + Number(row.amount), 0))}`, true);
   line("CRONOGRAMA DE PAGAMENTOS", true, 12);
   let tablePage = -1;
   for (const row of [...doc.payment_plan].sort((a, b) => a.due_date.localeCompare(b.due_date) || a.installment_number - b.installment_number)) {
-    ensure(42);
+    const rowCharges = row.principal_amount != null && row.interest_amount != null;
+    ensure(rowCharges ? 58 : 42);
     if (tablePage !== pdf.getPageCount()) {
       for (const [value, x] of [["Nº", 42], ["Tipo", 110], ["Vencimento", 245], ["Valor", 405]] as const) page.drawText(value, { x, y, size: 10, font: bold, color: ink });
       y -= 20; tablePage = pdf.getPageCount();
@@ -95,6 +110,10 @@ export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Prom
     const date = row.due_date.split("-").reverse().join("/");
     for (const [value, x] of [[String(row.installment_number), 42], [proposalInstallmentLabel(row.installment_type, doc.commercial_plan), 110], [date, 245], [money.format(row.amount), 405]] as const) page.drawText(value, { x, y, size: 10, font: regular, color: ink });
     y -= 20;
+    if (rowCharges) {
+      page.drawText(`Capital: ${money.format(Number(row.principal_amount))}  |  Juros: ${money.format(Number(row.interest_amount))}`, { x: 110, y, size: 9, font: regular, color: ink });
+      y -= 17;
+    }
   }
   pdf.getPages().forEach((item, index) => {
     item.drawText(`CONFERÊNCIA - SEM ACEITE  |  ${index + 1}/${pdf.getPageCount()}`, { x: 42, y: 34, size: 9, font: bold, color: green });

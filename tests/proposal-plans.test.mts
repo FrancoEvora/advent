@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildBrokerPlan, roundMoney, type PaymentRow } from "../src/lib/broker-payment-plan.ts";
 import { interestTiers, policyEntryRate, policyMonthlyRate, type CommercialPolicy } from "../src/lib/commercial-policy.ts";
-import { buildProposalPlan, getProposalPlanConfig, getProposalPlanPolicy, isProposalPlanDate, proposalPlanLabel, proposalPlanMinimumBalanceDate, proposalPlanDefaultSafraDate, type ProposalPlanInput } from "../src/lib/proposal-plans.ts";
+import { buildProposalPlan, getProposalPlanConfig, getProposalPlanPolicy, isProposalPlanDate, proposalPlanLabel, proposalPlanMinimumBalanceDate, proposalPlanDefaultSafraDate, quoteProposalPlan, proposalPercentageAmount, type ProposalPlanInput } from "../src/lib/proposal-plans.ts";
 
 const investorConfiguration = {
   enabled: true, down_payment_pct: 0.1, max_down_payment_installments: 6,
@@ -30,6 +30,20 @@ const safra: ProposalPlanInput = {
   balloonTotal: 356400, balloonCount: 4, balloonFrequency: 12, firstBalloonDue: "2028-01-31",
 };
 const sum = (rows: PaymentRow[]) => roundMoney(rows.reduce((amount, row) => amount + row.amount, 0));
+const policyV2: typeof policy = {
+  ...policy, max_installments: 240, monthly_interest_rate: 0.0085,
+  parameters: {
+    ...policy.parameters, proposal_calculation_version: 2,
+    interest_rate_tiers: [{ max_installments: 120, monthly_interest_rate: 0.005 }, { max_installments: 180, monthly_interest_rate: 0.0075 }, { max_installments: 240, monthly_interest_rate: 0.0085 }],
+    proposal_plans: {
+      flex: { enabled: true, balloon_interest_mode: "compound_monthly" },
+      safra: { enabled: true, max_discount_pct: 0.1, max_balloon_count: 4 },
+      a_vista: { enabled: true, discount_pct: 0.18 },
+      investidor: { ...investorConfiguration, allowed_terms: [120, 180, 240], construction_discount_max_pct: 0.1,
+        interest_rate_tiers: [...investorConfiguration.interest_rate_tiers, { max_installments: 240, monthly_interest_rate: 0.0085 }] },
+    },
+  },
+};
 
 test("old policies keep Flex available and never silently enable new modalities", () => {
   const legacy = { ...policy, parameters: undefined };
@@ -218,4 +232,212 @@ test("invalid intermediate inputs never produce misleading Investor schedules", 
     { balloonTotal: 38400, balloonCount: 4, constructionCount: 23 },
     { downRate: 0.0033 }, { graceMonths: 1 }, { method: "sacoc" as const },
   ]) assert.deepEqual(buildProposalPlan({ ...investor, ...patch }), [], JSON.stringify(patch));
+});
+
+test("commercial quote versioning leaves all pre-existing discounts and Flex schedules unchanged", () => {
+  const oldFlex = quoteProposalPlan({ baseAmount: 396000.03, commercialPlan: "flex", policy })!;
+  assert.equal(oldFlex.calculation_version, 1);
+  assert.equal(oldFlex.discount_amount, 0);
+  assert.equal(oldFlex.net_amount, oldFlex.base_amount);
+  assert.equal(oldFlex.balloon_interest_mode, "none");
+  const input = { ...investor, commercialPlan: "flex" as const, salePrice: oldFlex.net_amount, balloonTotal: 80000.03, balloonCount: 2, balloonFrequency: 12 };
+  assert.deepEqual(buildProposalPlan({ ...input, commercialQuote: oldFlex }), buildBrokerPlan(input));
+  assert.equal(quoteProposalPlan({ baseAmount: 396000, commercialPlan: "safra", balloonCount: 1, policy })?.discount_amount, 0);
+  assert.equal(quoteProposalPlan({ baseAmount: 396000, commercialPlan: "investidor", constructionCount: 1, policy })?.discount_amount, 0);
+  assert.equal(quoteProposalPlan({ baseAmount: 396000, commercialPlan: "a_vista", policy }), undefined);
+  assert.equal(getProposalPlanPolicy(policy, "a_vista"), undefined);
+});
+
+test("cash quotation applies 18% once and generates one interest-free payment without an indexer", () => {
+  const commercialQuote = quoteProposalPlan({ baseAmount: 396000, commercialPlan: "a_vista", policy: policyV2 })!;
+  assert.equal(commercialQuote.calculation_version, 2);
+  assert.equal(commercialQuote.discount_rate, 0.18);
+  assert.equal(commercialQuote.discount_amount, 71280);
+  assert.equal(commercialQuote.net_amount, 324720);
+  const input: ProposalPlanInput = { ...safra, commercialPlan: "a_vista", commercialQuote,
+    salePrice: commercialQuote.net_amount, downPayment: commercialQuote.net_amount,
+    balloonTotal: 0, balloonCount: 0, firstBalloonDue: undefined };
+  assert.deepEqual(buildProposalPlan(input), [{ installment_number: 1, installment_type: "entrada", phase: "entrada", due_date: "2027-01-31", amount: 324720 }]);
+  const effective = getProposalPlanPolicy(policyV2, "a_vista")!;
+  assert.equal(effective.indexer, null);
+  assert.equal(effective.min_down_payment_pct, 1);
+  assert.equal(effective.max_down_payment_installments, 1);
+  assert.equal(effective.max_installments, 0);
+  assert.equal(effective.monthly_interest_rate, 0);
+  assert.equal(effective.down_payment_interest_rate, 0);
+  assert.equal(proposalPlanLabel("a_vista"), "Pagamento à vista");
+  for (const patch of [{ salePrice: 396000 }, { salePrice: 266270.4 }, { downPayment: 324719.99 },
+    { commercialQuote: undefined }, { downCount: 2 }, { months: 1 }, { monthlyRate: 0.005 },
+    { downRate: 0.005 }, { graceMonths: 1 }, { balloonTotal: 1, balloonCount: 1 }, { method: "sacoc" as const }]) {
+    assert.deepEqual(buildProposalPlan({ ...input, ...patch }), [], JSON.stringify(patch));
+  }
+});
+
+test("Safra discounts are linear across one to four annual balloons with exact cent totals", () => {
+  for (const [count, discount, net] of [[1, 39600, 356400.03], [2, 26400, 369600.03], [3, 13200, 382800.03], [4, 0, 396000.03]]) {
+    const commercialQuote = quoteProposalPlan({ baseAmount: 396000.03, commercialPlan: "safra", balloonCount: count, policy: policyV2 })!;
+    assert.equal(commercialQuote.discount_rate, 0.1 * (4 - count) / 3);
+    assert.equal(commercialQuote.discount_amount, discount);
+    assert.equal(commercialQuote.net_amount, net);
+    const down = roundMoney(net * 0.1);
+    const rows = buildProposalPlan({ ...safra, commercialQuote, salePrice: net, downPayment: down,
+      balloonCount: count, balloonTotal: roundMoney(net - down) });
+    assert.equal(sum(rows), net);
+    assert.equal(rows.length, count + 1);
+    assert.ok(rows.every(row => row.installment_type === "entrada" || row.installment_type === "balao"));
+    assert.equal(sum(rows.filter(row => row.phase === "safra")), roundMoney(net - down));
+  }
+  for (const count of [0, 5, 1.5, NaN]) assert.equal(quoteProposalPlan({ baseAmount: 396000, commercialPlan: "safra", balloonCount: count, policy: policyV2 }), undefined);
+  const commercialQuote = quoteProposalPlan({ baseAmount: 396000, commercialPlan: "safra", balloonCount: 1, policy: policyV2 })!;
+  assert.deepEqual(buildProposalPlan({ ...safra, commercialQuote, salePrice: commercialQuote.net_amount,
+    downPayment: commercialQuote.net_amount, balloonCount: 0, balloonTotal: 0 }), []);
+});
+
+test("discount percentages round only monetary results, including exact half-cent boundaries", () => {
+  const cases = [
+    { base: 0.05, count: 1, discount: 0.01 },
+    { base: 0.15, count: 1, discount: 0.02 },
+    { base: 0.45, count: 3, discount: 0.02 },
+    { base: 0.75, count: 2, discount: 0.05 },
+    { base: 100.05, count: 1, discount: 10.01 },
+  ];
+  for (const { base, count, discount } of cases) {
+    const quote = quoteProposalPlan({ baseAmount: base, commercialPlan: "safra", balloonCount: count, policy: policyV2 })!;
+    assert.equal(quote.discount_amount, discount, `${base}/${count}`);
+    assert.equal(roundMoney(quote.net_amount + quote.discount_amount), quote.base_amount);
+  }
+  assert.equal(quoteProposalPlan({ baseAmount: 0.25, commercialPlan: "a_vista", policy: policyV2 })?.discount_amount, 0.05);
+});
+
+test("Investor discounts only the construction amount and preserves entry and financed principal", () => {
+  const base = 396000.03, down = 39600;
+  const ordinary = buildProposalPlan({ ...investor, salePrice: base, downPayment: down, constructionTotal: 79200.01 });
+  for (const [count, discount, works] of [[1, 7920, 71280.01], [2, 7575.65, 71624.36], [12, 4132.17, 75067.84], [23, 344.35, 78855.66], [24, 0, 79200.01]]) {
+    const commercialQuote = quoteProposalPlan({ baseAmount: base, commercialPlan: "investidor", constructionCount: count, policy: policyV2 })!;
+    assert.equal(commercialQuote.construction_base_amount, 79200.01);
+    assert.equal(commercialQuote.construction_discount_rate, 0.1 * (24 - count) / 23);
+    assert.equal(commercialQuote.construction_discount_amount, discount);
+    assert.equal(commercialQuote.discount_amount, discount);
+    assert.equal(commercialQuote.construction_net_amount, works);
+    assert.equal(commercialQuote.net_amount, roundMoney(base - discount));
+    const rows = buildProposalPlan({ ...investor, commercialQuote, salePrice: commercialQuote.net_amount,
+      downPayment: down, constructionTotal: works, constructionCount: count });
+    assert.equal(sum(rows.filter(row => row.phase === "entrada")), down);
+    assert.equal(sum(rows.filter(row => row.phase === "obras")), works);
+    assert.deepEqual(rows.filter(row => row.phase === "saldo").map(({ amount, due_date }) => ({ amount, due_date })),
+      ordinary.filter(row => row.phase === "saldo").map(({ amount, due_date }) => ({ amount, due_date })));
+    assert.equal(roundMoney(commercialQuote.net_amount - down - works), 277200.02);
+    if (count < 24) assert.deepEqual(buildProposalPlan({ ...investor, commercialQuote, constructionCount: count,
+      downPayment: down, salePrice: base, constructionTotal: 79200.01 }), []);
+  }
+});
+
+test("24 construction installments retain the optional balloons without double-counting discounts", () => {
+  const commercialQuote = quoteProposalPlan({ baseAmount: 396000, commercialPlan: "investidor", constructionCount: 24, policy: policyV2 })!;
+  const input = { ...investor, commercialQuote, salePrice: commercialQuote.net_amount,
+    constructionTotal: commercialQuote.construction_net_amount, balloonTotal: 38400, balloonCount: 4 };
+  const rows = buildProposalPlan(input);
+  assert.equal(commercialQuote.discount_amount, 0);
+  assert.equal(sum(rows.filter(row => row.phase === "obras")), 79200);
+  assert.deepEqual(rows.filter(row => row.installment_type === "balao").map(row => row.amount), [9600, 9600, 9600, 9600]);
+});
+
+test("240-month financing selects 0.85% for both Flex and Investor while old policies keep their term limit", () => {
+  const flex = getProposalPlanPolicy(policyV2, "flex")!;
+  const effectiveInvestor = getProposalPlanPolicy(policyV2, "investidor")!;
+  for (const effective of [flex, effectiveInvestor]) {
+    assert.equal(effective.max_installments, 240);
+    assert.equal(policyMonthlyRate(effective, 240), 0.0085);
+    assert.equal(policyMonthlyRate(effective, 241), 0);
+  }
+  assert.deepEqual(effectiveInvestor.parameters?.allowed_terms, [120, 180, 240]);
+  assert.equal(getProposalPlanPolicy(policy, "investidor")?.max_installments, 180);
+  const commercialQuote = quoteProposalPlan({ baseAmount: 396000, commercialPlan: "investidor", constructionCount: 24, policy: policyV2 })!;
+  const rows = buildProposalPlan({ ...investor, commercialQuote, months: 240, monthlyRate: policyMonthlyRate(effectiveInvestor, 240) });
+  assert.equal(rows.filter(row => row.phase === "saldo").length, 240);
+});
+
+test("version 2 Flex capitalizes each balloon principal at the selected monthly rate", () => {
+  const commercialQuote = quoteProposalPlan({ baseAmount: 396000, commercialPlan: "flex", policy: policyV2 })!;
+  const input: ProposalPlanInput = { ...investor, commercialPlan: "flex", commercialQuote,
+    months: 240, monthlyRate: 0.0085, balloonTotal: 80000.03, balloonCount: 2, balloonFrequency: 12 };
+  const rows = buildProposalPlan(input);
+  const balloons = rows.filter(row => row.installment_type === "balao");
+  assert.deepEqual(balloons.map(row => row.principal_amount), [40000.02, 40000.01]);
+  assert.deepEqual(balloons.map(row => row.amount), [44276.27, 49009.67]);
+  assert.deepEqual(balloons.map(row => row.interest_amount), [4276.25, 9009.66]);
+  const legacy = buildBrokerPlan(input);
+  assert.deepEqual(rows.filter(row => row.installment_type !== "balao"), legacy.filter(row => row.installment_type !== "balao"));
+  assert.deepEqual(legacy.filter(row => row.installment_type === "balao").map(row => row.amount), [40000.02, 40000.01]);
+  const grace = buildProposalPlan({ ...input, graceMonths: 2 }).filter(row => row.installment_type === "balao");
+  assert.deepEqual(grace.map(row => row.amount), balloons.map(row => row.amount));
+  assert.deepEqual(grace.map(row => row.due_date), ["2030-02-28", "2031-02-28"]);
+  const sacoc = buildProposalPlan({ ...input, method: "sacoc" });
+  assert.deepEqual(sacoc.filter(row => row.installment_type === "balao"), balloons);
+  assert.notEqual(sacoc.find(row => row.installment_type === "mensal")?.amount, rows.find(row => row.installment_type === "mensal")?.amount);
+});
+
+test("versioned Flex with zero interest preserves each cent and rejects balloons beyond the financing term", () => {
+  const commercialQuote = quoteProposalPlan({ baseAmount: 100.03, commercialPlan: "flex", policy: policyV2 })!;
+  const input: ProposalPlanInput = { ...safra, commercialPlan: "flex", commercialQuote, salePrice: 100.03,
+    downPayment: 10.01, months: 48, firstDue: "2027-02-28", balloonTotal: 30.01, balloonCount: 4 };
+  const rows = buildProposalPlan(input);
+  assert.equal(sum(rows), 100.03);
+  assert.ok(rows.filter(row => row.installment_type === "balao").every(row => row.interest_amount === 0 && row.principal_amount === row.amount));
+  assert.deepEqual(buildProposalPlan({ ...input, months: 47 }), []);
+});
+
+test("version 2 balloon capitalization matches PostgreSQL decimal rounding at large accepted values", () => {
+  const commercialQuote = quoteProposalPlan({ baseAmount: 400000000, commercialPlan: "flex", policy: policyV2 })!;
+  const rows = buildProposalPlan({ ...investor, commercialPlan: "flex", commercialQuote,
+    salePrice: 400000000, downPayment: 40000000, months: 240, monthlyRate: 0.0085,
+    balloonTotal: 122935558.56, balloonCount: 4, balloonFrequency: 12 });
+  const fourth = rows.filter(row => row.installment_type === "balao")[3];
+  // Independent reference: round(30733889.64::numeric * power(1.0085::numeric, 48), 2).
+  assert.equal(fourth.principal_amount, 30733889.64);
+  assert.equal(fourth.amount, 46138221.52);
+  assert.equal(fourth.interest_amount, 15404331.88);
+});
+
+test("version 2 percentages and cumulative shares match PostgreSQL half-cent boundaries without changing legacy rows", () => {
+  assert.equal(proposalPercentageAmount(400000.35, 10), 40000.04);
+  assert.equal(proposalPercentageAmount(400000.35, 40), 160000.14);
+  assert.equal(proposalPercentageAmount(0, 10), 0);
+  assert.ok(Number.isNaN(proposalPercentageAmount(NaN, 10)));
+  assert.ok(Number.isNaN(proposalPercentageAmount(100, 101)));
+  const commercialQuote = quoteProposalPlan({ baseAmount: 399000.10, commercialPlan: "safra", balloonCount: 4, policy: policyV2 })!;
+  const input = { ...safra, commercialQuote, salePrice: 399000.10, downPayment: 0, balloonTotal: 399000.10 };
+  const rows = buildProposalPlan(input);
+  assert.deepEqual(rows.map(row => row.amount), [99750.03, 99750.02, 99750.03, 99750.02]);
+  assert.equal(sum(rows), 399000.10);
+  assert.deepEqual(buildProposalPlan({ ...input, commercialQuote: undefined }).map(row => row.amount), [99750.03, 99750.02, 99750.02, 99750.03]);
+  const flexQuote = quoteProposalPlan({ baseAmount: 999999, commercialPlan: "flex", policy: policyV2 })!;
+  const flex = buildProposalPlan({ ...investor, commercialPlan: "flex", commercialQuote: flexQuote,
+    salePrice: flexQuote.net_amount, downPayment: 399000.35, downCount: 6, monthlyRate: 0,
+    balloonTotal: 399000.10, balloonCount: 4, balloonFrequency: 12 });
+  assert.deepEqual(flex.filter(row => row.installment_type === "entrada").map(row => row.amount), [66500.06, 66500.06, 66500.06, 66500.05, 66500.06, 66500.06]);
+  assert.deepEqual(flex.filter(row => row.installment_type === "balao").map(row => row.principal_amount), [99750.03, 99750.02, 99750.03, 99750.02]);
+  const workQuote = quoteProposalPlan({ baseAmount: 1995000.20, commercialPlan: "investidor", constructionCount: 24, policy: policyV2 })!;
+  const works = buildProposalPlan({ ...investor, commercialQuote: workQuote, salePrice: workQuote.net_amount,
+    downPayment: proposalPercentageAmount(workQuote.base_amount, 10), constructionTotal: workQuote.construction_net_amount })
+    .filter(row => row.phase === "obras");
+  assert.equal(sum(works), 399000.04);
+  assert.equal(works[8].amount, 16625.01);
+  assert.equal(works[9].amount, 16625);
+});
+
+test("invalid configuration and mismatched quotes never silently apply a new commercial calculation", () => {
+  assert.equal(quoteProposalPlan({ baseAmount: NaN, commercialPlan: "a_vista", policy: policyV2 }), undefined);
+  assert.equal(quoteProposalPlan({ baseAmount: 396000, commercialPlan: "investidor", constructionCount: 25, policy: policyV2 }), undefined);
+  const unknownVersion = { ...policyV2, parameters: { ...policyV2.parameters, proposal_calculation_version: 3 } };
+  assert.equal(quoteProposalPlan({ baseAmount: 396000, commercialPlan: "flex", policy: unknownVersion }), undefined);
+  const invalidConfig = { ...policyV2, parameters: { ...policyV2.parameters, proposal_plans: { a_vista: { enabled: true, discount_pct: NaN } } } };
+  assert.equal(quoteProposalPlan({ baseAmount: 396000, commercialPlan: "a_vista", policy: invalidConfig }), undefined);
+  assert.equal(getProposalPlanPolicy(invalidConfig, "a_vista"), undefined);
+  assert.equal(getProposalPlanPolicy(unknownVersion, "flex"), undefined);
+  const incompleteV2 = { ...policy, parameters: { ...policy.parameters, proposal_calculation_version: 2 } };
+  for (const code of ["flex", "safra", "investidor"] as const) assert.equal(getProposalPlanPolicy(incompleteV2, code), undefined);
+  const commercialQuote = quoteProposalPlan({ baseAmount: 396000, commercialPlan: "flex", policy: policyV2 })!;
+  assert.deepEqual(buildProposalPlan({ ...investor, commercialQuote }), []);
+  assert.deepEqual(buildProposalPlan({ ...investor, commercialPlan: "flex", commercialQuote: { ...commercialQuote, net_amount: 395999 } }), []);
 });

@@ -34,7 +34,7 @@ for(const [field,value,expected] of [['construction_pct','90',/somar menos de 10
 let html=renderToStaticMarkup(React.createElement(ProposalPlanPolicyFields,{policy}));
 for(const label of ['Plano Flex','Plano Safra','Plano Investidor/Construtor','Entrada do plano (%)','Obras (%)','120x','180x','Valor de cada balão'])assert.ok(html.includes(label),label);
 html=renderToStaticMarkup(React.createElement(ProposalPlanPolicyFields,{policy:legacy}));
-assert.equal((html.match(/Não configurado nesta política/g)||[]).length,2);
+assert.equal((html.match(/Não configurado nesta política/g)||[]).length,3);
 assert.match(html,/<input(?=[^>]*name="plan_safra_enabled")(?=[^>]*disabled="")[^>]*>/);
 // Open the policy editor through its existing state and preserve a legitimate 0% minimum.
 const state=React.useState;let index=0;
@@ -46,3 +46,28 @@ assert.ok(html.includes('até 4 balões anuais, sem juros e sem parcelas mensais
 assert.ok(html.includes('correção monetária pelo índice vigente permanece aplicável'));
 assert.ok(!html.includes('Flex e Safra seguem a entrada, os juros'));
 console.log('Policy plan fields: preservation, activation bounds, investment validation, absent configurations, and 0% entry render passed');
+
+const {pricingV2Policy}=await import('./fixtures/proposal-pricing-v2.mjs');
+function modernForm(){
+ const f=new FormData();for(const code of ['flex','safra','investidor','a_vista'])f.set(`plan_${code}_enabled`,'on');
+ for(const tier of pricingV2Policy.parameters.interest_rate_tiers)f.set(`plan_flex_rate_${tier.max_installments}`,String(tier.monthly_interest_rate*100));
+ for(const [name,value] of Object.entries({down_pct:10,down_count:6,construction_pct:20,construction_count:24,rate_120:.5,rate_180:.75,rate_240:.85,balloon_count:4,balloon_amount:9600,balloon_frequency:6,construction_discount_max_pct:10}))f.set(`plan_investidor_${name}`,String(value));
+ f.set('plan_a_vista_discount_pct','18');f.set('plan_safra_max_discount_pct','10');f.set('plan_safra_max_balloon_count','4');return f;
+}
+const modern=readProposalPlanParameters(pricingV2Policy,modernForm());
+assert.deepEqual(modern,pricingV2Policy.parameters,'Saving unchanged v2 terms preserves every configuration');
+const edited=modernForm();edited.set('plan_a_vista_discount_pct','17');edited.set('plan_flex_rate_240','.9');edited.set('plan_investidor_rate_240','.9');edited.set('plan_safra_max_discount_pct','9');edited.set('plan_investidor_construction_discount_max_pct','8');
+const editedParams=readProposalPlanParameters(pricingV2Policy,edited);
+assert.equal(editedParams.proposal_plans.a_vista.discount_pct,.17);
+assert.equal(editedParams.proposal_plans.safra.max_discount_pct,.09);
+assert.equal(editedParams.proposal_plans.investidor.construction_discount_max_pct,.08);
+assert.ok(Math.abs(editedParams.interest_rate_tiers.at(-1).monthly_interest_rate-.009)<1e-12);
+assert.deepEqual(editedParams.proposal_plans.investidor.allowed_terms,[120,180,240]);
+assert.equal(editedParams.retained_custom_field,'Preservar');
+for(const [name,value] of [['plan_a_vista_discount_pct','100'],['plan_safra_max_balloon_count','5'],['plan_safra_max_balloon_count','2.5'],['plan_investidor_construction_discount_max_pct','-1'],['plan_flex_rate_240','11']]){
+ const invalid=modernForm();invalid.set(name,value);assert.throws(()=>readProposalPlanParameters(pricingV2Policy,invalid));
+}
+html=renderToStaticMarkup(React.createElement(ProposalPlanPolicyFields,{policy:pricingV2Policy}));
+for(const label of ['Pagamento à vista','Desconto à vista (%)','Desconto com 1 balão (%)','240x','Desconto das obras em 1 parcela (%)','mesma taxa mensal','sem correção monetária'])assert.ok(html.includes(label),label);
+assert.equal((html.match(/Não configurado nesta política/g)||[]).length,0);
+console.log('V2 policy editor: cash/Safra/construction discounts, 240-month rates, preserved custom fields and invalid bounds passed');

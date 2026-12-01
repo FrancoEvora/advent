@@ -1,5 +1,5 @@
 import { policyMonthlyRate, maximumBalloons } from "@/lib/commercial-policy";
-import { getProposalPlanPolicy, type ProposalPlanCode } from "@/lib/proposal-plans";
+import { getProposalPlanPolicy, quoteProposalPlan, type ProposalCommercialQuote, type ProposalPlanCode } from "@/lib/proposal-plans";
 import { getSupabase } from "@/lib/supabase";
 import type { ErpData } from "../../types";
 import { buyerSnapshot } from "../buyer-profile";
@@ -13,6 +13,7 @@ export type GeneralProposalTerms = {
   balloons: number; balloonCount: number; firstDue: string; method: AmortizationMethod;
   plan: PaymentRow[]; constructionTotal?: number; constructionCount?: number;
   constructionFirstDue?: string; firstBalloonDue?: string;
+  commercialQuote?: ProposalCommercialQuote;
 };
 
 export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms: GeneralProposalTerms, form: FormData) {
@@ -22,10 +23,22 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
   const basePolicy = sales.policies.find(row => row.id === terms.policyId && row.project_id === unit.project_id && row.active);
   const policy = getProposalPlanPolicy(basePolicy, commercialPlan);
   const safra = commercialPlan === "safra";
-  if (!policy || !Number.isInteger(months) || (safra ? months !== 0 : months < 1 || months > policy.max_installments)) {
+  const cash = commercialPlan === "a_vista";
+  const version2 = basePolicy?.parameters?.proposal_calculation_version === 2;
+  const quote = version2 ? quoteProposalPlan({ baseAmount: terms.commercialQuote?.base_amount ?? NaN, commercialPlan, policy: basePolicy, balloonCount, constructionCount: terms.constructionCount }) : undefined;
+  if (version2 && (!quote || terms.commercialQuote?.calculation_version !== 2 || terms.commercialQuote.commercial_plan !== commercialPlan || roundMoney(price) !== quote.net_amount)) {
+    throw new Error("O valor líquido não corresponde às condições do plano. Atualize a simulação antes de salvar.");
+  }
+  if (!policy || !Number.isInteger(months) || (safra || cash ? months !== 0 : months < 1 || months > policy.max_installments)) {
     throw new Error("Plano indisponível ou prazo fora da política comercial.");
   }
   if (commercialPlan !== "flex" && method !== "price") throw new Error("O sistema SACOC está disponível apenas no Plano Flex.");
+  if (cash && (downCount !== 1 || roundMoney(down) !== roundMoney(price) || balloons !== 0 || balloonCount !== 0 || plan.length !== 1 || plan[0].installment_type !== "entrada" || roundMoney(plan[0].amount) !== roundMoney(price))) {
+    throw new Error("O pagamento à vista deve ter uma única parcela pelo valor líquido, sem juros ou balões.");
+  }
+  if (safra && version2 && (balloons <= 0 || down >= price || balloonCount < 1)) {
+    throw new Error("No Plano Safra, mantenha um saldo em 1 a 4 balões anuais. Para pagar todo o valor de uma vez, selecione Pagamento à vista.");
+  }
   if (safra && (roundMoney(balloons) !== roundMoney(price - down) || !Number.isInteger(balloonCount)
     || (balloons > 0 ? balloonCount < 1 || balloonCount > 4 || !terms.firstBalloonDue : balloonCount !== 0)
     || downCount !== 1 || plan.some(row => row.installment_type !== "entrada" && row.installment_type !== "balao"))) {
@@ -40,9 +53,10 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
   const client = getSupabase();
   if (!client) throw new Error("Supabase indisponível.");
   const planTerms = {
-    first_due: safra ? null : terms.firstDue,
+    first_due: safra || cash ? null : terms.firstDue,
     down_due: downFirstDue,
     balloon_count: balloonCount,
+    ...(quote ? { pricing: quote } : {}),
     ...(commercialPlan === "investidor" ? {
       construction_count: terms.constructionCount,
       construction_first_due: terms.constructionFirstDue,
@@ -73,7 +87,7 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
     down_payment_first_due_date: downFirstDue,
     installments_count: months,
     monthly_interest_rate: policyMonthlyRate(policy, months),
-    indexer: policy.indexer || "IPCA",
+    indexer: cash ? null : policy.indexer || "IPCA",
     grace_months: Number(policy.grace_months || 0),
     balloon_total: balloons,
     payment_plan: plan,

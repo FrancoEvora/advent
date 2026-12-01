@@ -75,3 +75,29 @@ const fullEntryText=execFileSync("pdftotext",[fullEntryFile,"-"],{encoding:"utf8
 assert.match(fullEntryText,/Pagamento integral na entrada, sem juros/);
 assert.ok(!/Price|SACOC|0 mensais/.test(fullEntryText));
 console.log(JSON.stringify({annualSafraFile,fullEntryFile}));
+
+const {pricingV2Policy,pricingV2Input}=await import('./fixtures/proposal-pricing-v2.mjs');
+const {quoteProposalPlan,buildProposalPlan}=require('../src/lib/proposal-plans.ts');
+const money=new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'});
+for(const code of ['a_vista','safra','investidor','flex']){
+ const pricing=quoteProposalPlan({baseAmount:100000,commercialPlan:code,policy:pricingV2Policy,balloonCount:2,constructionCount:1});
+ const input=pricingV2Input(code,pricing),rows=buildProposalPlan(input);assert.ok(rows.length);
+ const file=path.join(output,`conferencia-v2-${code}.pdf`);
+ fs.writeFileSync(file,await createBrokerProposalPdf({customer_name:'Cliente sintético',project_name:'Projeto de teste',unit_code:'TESTE-V2',area:300,commercial_plan:code,sale_price:pricing.net_amount,down_payment:input.downPayment,balloon_total:input.balloonTotal,monthly_interest_rate:input.monthlyRate,indexer:code==='a_vista'?null:'IPCA',amortization_method:'price',plan_terms:{pricing,balloon_count:input.balloonCount,construction_count:input.constructionCount,construction_total:input.constructionTotal},payment_plan:rows}));
+ const text=execFileSync('pdftotext',[file,'-'],{encoding:'utf8'}).replace(/\s+/g,' ');
+ assert.match(text,/Preço-base: R\$ 100\.000,00/);
+ assert.ok(text.includes(`Valor líquido do imóvel: ${money.format(pricing.net_amount).replace(/\s+/g,' ')}`));
+ if(code==='a_vista'){
+  assert.match(text,/Desconto do plano: R\$ 18\.000,00/);assert.match(text,/Pagamento único à vista: R\$ 82\.000,00/);assert.ok(!/Price|SACOC|IPCA|Taxa de juros mensal|0 meses/.test(text));
+ }
+ if(code==='safra'){
+  assert.match(text,/Desconto do plano: R\$ 6\.666,67/);assert.match(text,/2 balões anuais/);assert.ok(!/Price|Taxa de juros mensal/.test(text));
+ }
+ if(code==='investidor'){
+  assert.match(text,/Obras antes do desconto: R\$ 20\.000,00\. Desconto: R\$ 2\.000,00/);assert.match(text,/Durante as obras: R\$ 18\.000,00/);assert.match(text,/Saldo a financiar após as obras: R\$ 70\.000,00/);assert.match(text,/240 mensais do saldo/);
+ }
+ if(code==='flex'){
+  assert.match(text,/Capital dos balões: R\$ 20\.000,00/);assert.match(text,/Juros dos balões:/);assert.match(text,/Total dos balões com juros:/);assert.match(text,/Capital: R\$ 10\.000,00/);assert.match(text,/juros compostos até cada vencimento/);assert.ok(!text.includes('Balões são nominais'));
+ }
+ console.log(JSON.stringify({commercialPlan:code,file,pages:(await PDFDocument.load(fs.readFileSync(file))).getPageCount()}));
+}

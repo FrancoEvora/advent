@@ -358,3 +358,41 @@ try {
   assert.ok(!legacyContractHtml.includes("Balão de obras"));
   console.log("Contract snapshots render modality and stage labels with Flex fallback; original clauses remain present");
 } finally { React.useState = originalState; Module._load = originalLoad; }
+
+const entryFixture = structuredClone(v2Fixture);
+const entryPolicy = entryFixture.commerce.policies[0];
+entryPolicy.monthly_interest_rate = .006;
+entryPolicy.down_payment_interest_rate = 0;
+entryPolicy.parameters.down_payment_options = [{ installments: 6, monthly_interest_rate: 0 }];
+entryPolicy.parameters.interest_rate_tiers.forEach(tier => tier.monthly_interest_rate = .006);
+for (const code of ['flex', 'investidor']) Object.assign(entryPolicy.parameters.proposal_plans[code], { entry_discount_max_pct: .1, entry_discount_max_installments: 6 });
+entryPolicy.parameters.proposal_plans.investidor.interest_rate_tiers.forEach(tier => tier.monthly_interest_rate = .006);
+for (const code of ['flex', 'investidor']) {
+  const entryView = harness(entryFixture);
+  entryView.price(400000); entryView.plan(code);
+  if (code === 'flex') entryView.change('Entrada (%)', 'input', 10);
+  for (let count = 1; count <= 6; count++) {
+    entryView.change('Parcelas da entrada', 'select', count);
+    const doc = entryView.document(), pricing = doc.plan_terms.pricing;
+    assert.equal(pricing.entry_discount_amount, [4000, 3200, 2400, 1600, 800, 0][count - 1]);
+    assert.equal(doc.down_payment, 40000 - pricing.entry_discount_amount);
+    assert.equal(doc.sale_price, 400000 - pricing.entry_discount_amount);
+    assert.equal(Number(doc.payment_plan.filter(row => row.installment_type === 'entrada').reduce((s, r) => s + r.amount, 0).toFixed(2)), doc.down_payment);
+    assert.ok(entryView.html().includes('data-testid="entry-discount"'));
+    assert.ok(entryView.html().includes('Entrada a pagar'));
+    assert.equal(doc.monthly_interest_rate, .006);
+  }
+  entryView.change('Parcelas da entrada', 'select', 1);
+  if (code === 'investidor') {
+    entryView.change('Parcelas durante as obras', 'select', 1);
+    assert.equal(entryView.document().sale_price, 388000);
+    assert.equal(entryView.document().plan_terms.pricing.discount_amount, 12000);
+  } else {
+    entryView.toggle();
+    entryView.change('Percentual total em balões (%)', 'input', 20);
+    const balloonPrincipal = entryView.document().balloon_total;
+    entryView.change('Parcelas da entrada', 'select', 6);
+    assert.equal(entryView.document().balloon_total, balloonPrincipal, 'Entry discount must not shift principal between monthly and balloon tranches');
+  }
+}
+console.log('Entry UI: 10/8/6/4/2/0% discounts, actual net entry, separate works discount, preserved financed principal and 0.60% monthly rates.');

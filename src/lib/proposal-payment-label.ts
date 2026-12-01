@@ -12,6 +12,8 @@ export type SavedProposalPricing = {
   calculation_version: 2; commercial_plan: string; base_amount: number; discount_rate: number;
   discount_amount: number; net_amount: number; construction_base_amount: number;
   construction_discount_rate: number; construction_discount_amount: number; construction_net_amount: number;
+  entry_discount_version?: 1; entry_base_pct?: number; entry_base_amount?: number; entry_installments?: number;
+  entry_discount_rate?: number; entry_discount_amount?: number; entry_net_amount?: number;
 };
 
 /** Only display discounts recorded by the new calculation; never apply today's rules to old proposals. */
@@ -22,7 +24,10 @@ export function savedProposalPricing(proposal: SavedPaymentSummary): SavedPropos
   if (Number(pricing.calculation_version) !== 2) return null;
   const fields = ["base_amount", "discount_rate", "discount_amount", "net_amount", "construction_base_amount", "construction_discount_rate", "construction_discount_amount", "construction_net_amount"] as const;
   if (fields.some(field => pricing[field] === null || pricing[field] === undefined || !Number.isFinite(Number(pricing[field])) || Number(pricing[field]) < 0)) return null;
-  return { calculation_version: 2, commercial_plan: String(pricing.commercial_plan || proposal.commercial_plan || "flex"), ...Object.fromEntries(fields.map(field => [field, Number(pricing[field])])) } as SavedProposalPricing;
+  const entryFields = ["entry_base_pct", "entry_base_amount", "entry_installments", "entry_discount_rate", "entry_discount_amount", "entry_net_amount"] as const;
+  const hasEntry = pricing.entry_discount_version === 1 && entryFields.every(field => pricing[field] != null && Number.isFinite(Number(pricing[field])) && Number(pricing[field]) >= 0);
+  const entry = hasEntry ? { entry_discount_version: 1, ...Object.fromEntries(entryFields.map(field => [field, Number(pricing[field])])) } : {};
+  return { ...entry, calculation_version: 2, commercial_plan: String(pricing.commercial_plan || proposal.commercial_plan || "flex"), ...Object.fromEntries(fields.map(field => [field, Number(pricing[field])])) } as SavedProposalPricing;
 }
 
 export function isCashProposal(proposal: SavedPaymentSummary): boolean { return proposal.commercial_plan === "a_vista"; }
@@ -37,6 +42,11 @@ export function proposalDiscountDescription(proposal: SavedPaymentSummary): stri
   const pricing = savedProposalPricing(proposal);
   if (!pricing) return null;
   const percentage = (value: number) => `${(value * 100).toLocaleString("pt-BR", { maximumFractionDigits: 5 })}%`;
+  if (pricing.entry_discount_version === 1) {
+    const entry = `Desconto de ${percentage(pricing.entry_discount_rate || 0)} aplicado somente à entrada, em ${pricing.entry_installments} parcela(s), sem juros.`;
+    const works = proposal.commercial_plan === "investidor" ? ` Desconto de ${percentage(pricing.construction_discount_rate)} aplicado separadamente às obras.` : "";
+    return entry + works + " Os descontos reduzem o preço da venda sem aumentar o saldo financiado.";
+  }
   if (proposal.commercial_plan === "investidor") return `Desconto de ${percentage(pricing.construction_discount_rate)} aplicado somente à etapa de obras. Entrada e saldo financiado mantêm sua base de cálculo.`;
   if (proposal.commercial_plan === "a_vista") return `Desconto de ${percentage(pricing.discount_rate)} para pagamento único à vista.`;
   if (proposal.commercial_plan === "safra") return `Desconto de ${percentage(pricing.discount_rate)} conforme a quantidade de balões anuais registrada nesta proposta.`;

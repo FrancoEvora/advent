@@ -101,3 +101,23 @@ for(const code of ['a_vista','safra','investidor','flex']){
  }
  console.log(JSON.stringify({commercialPlan:code,file,pages:(await PDFDocument.load(fs.readFileSync(file))).getPageCount()}));
 }
+
+const entryPolicy = structuredClone(pricingV2Policy);
+for (const code of ['flex', 'investidor']) {
+  Object.assign(entryPolicy.parameters.proposal_plans[code], { entry_discount_max_pct: .1, entry_discount_max_installments: 6 });
+  const quote = quoteProposalPlan({ baseAmount: 100000, commercialPlan: code, policy: entryPolicy, constructionCount: 1, downCount: 1, downPaymentPercent: 10 });
+  const input = { ...pricingV2Input(code, quote), downPayment: quote.entry_net_amount };
+  const rows = buildProposalPlan(input); assert.ok(rows.length);
+  const file = path.join(output, `entry-discount-${code}.pdf`);
+  fs.writeFileSync(file, await createBrokerProposalPdf({ customer_name: 'Cliente sintético', project_name: 'Projeto de teste', unit_code: 'ENTRY-TEST', area: 300, commercial_plan: code, sale_price: quote.net_amount, down_payment: input.downPayment, balloon_total: input.balloonTotal, monthly_interest_rate: input.monthlyRate, indexer: 'IPCA', amortization_method: 'price', plan_terms: { pricing: quote, construction_total: input.constructionTotal }, payment_plan: rows }));
+  const text = execFileSync('pdftotext', [file, '-'], { encoding: 'utf8' }).replace(/\s+/g, ' ');
+  assert.match(text, /Entrada antes do desconto: R\$ 10\.000,00/);
+  assert.match(text, /Desconto na entrada: R\$ 1\.000,00/);
+  assert.match(text, /Entrada a pagar: R\$ 9\.000,00/);
+  assert.match(text, /sem aumentar o saldo financiado/);
+  if (code === 'investidor') {
+    assert.match(text, /Desconto total das etapas: R\$ 3\.000,00/);
+    assert.match(text, /Saldo a financiar após as obras: R\$ 70\.000,00/);
+  }
+}
+console.log('PDFs separate gross entry, entry discount, net entry and works discounts while preserving the financed balance.');

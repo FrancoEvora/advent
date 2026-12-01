@@ -25,7 +25,7 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
   const safra = commercialPlan === "safra";
   const cash = commercialPlan === "a_vista";
   const version2 = basePolicy?.parameters?.proposal_calculation_version === 2;
-  const quote = version2 ? quoteProposalPlan({ baseAmount: terms.commercialQuote?.base_amount ?? NaN, commercialPlan, policy: basePolicy, balloonCount, constructionCount: terms.constructionCount }) : undefined;
+  const quote = version2 ? quoteProposalPlan({ baseAmount: terms.commercialQuote?.base_amount ?? NaN, commercialPlan, policy: basePolicy, balloonCount, constructionCount: terms.constructionCount, downCount, downPaymentPercent: terms.commercialQuote?.entry_base_pct === undefined ? undefined : Number((terms.commercialQuote.entry_base_pct * 100).toFixed(10)) }) : undefined;
   if (version2 && (!quote || terms.commercialQuote?.calculation_version !== 2 || terms.commercialQuote.commercial_plan !== commercialPlan || roundMoney(price) !== quote.net_amount)) {
     throw new Error("O valor líquido não corresponde às condições do plano. Atualize a simulação antes de salvar.");
   }
@@ -49,7 +49,7 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
     throw new Error("Quantidade de balões fora da política comercial.");
   }
   const lead = data.crmRecords.find(row => row.id === leadId);
-  const compliance = proposalCompliance(unit, policy, { salePrice: price, downPayment: down, downPaymentInstallments: downCount, installments: months, balloonTotal: balloons });
+  const compliance = proposalCompliance(unit, policy, { salePrice: price, downPayment: down, downPaymentInstallments: downCount, installments: months, balloonTotal: balloons, entryBaseAmount: quote?.entry_base_amount, baseAmount: quote?.entry_discount_version ? quote.base_amount : undefined });
   const client = getSupabase();
   if (!client) throw new Error("Supabase indisponível.");
   const planTerms = {

@@ -65,16 +65,17 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const maxSafraBalloons = Number(configuration?.max_balloon_count || 4);
   const safraBalloonCount = Math.min(requestedBalloonCount, maxSafraBalloons);
   const pricingRequired = basePolicy?.parameters?.proposal_calculation_version === 2;
-  const commercialQuote = pricingRequired ? quoteProposalPlan({ baseAmount: price, commercialPlan, policy: basePolicy, balloonCount: seasonal ? safraBalloonCount : requestedBalloonCount, constructionCount }) : undefined;
-  const salePrice = commercialQuote?.net_amount ?? price;
   const downPercent = Number(downPercentDraft);
+  const downCount = seasonal || cash ? 1 : requestedDownCount;
+  const entryDiscountEnabled = pricingRequired && configuration?.entry_discount_max_pct !== undefined && (investor || commercialPlan === "flex");
+  const commercialQuote = pricingRequired ? quoteProposalPlan({ baseAmount: price, commercialPlan, policy: basePolicy, balloonCount: seasonal ? safraBalloonCount : requestedBalloonCount, constructionCount, downCount, downPaymentPercent: downPercentDraft === "" ? NaN : downPercent }) : undefined;
+  const salePrice = commercialQuote?.net_amount ?? price;
   const balloonPercent = Number(balloonPercentDraft);
   const validDownDraft = downPercentDraft !== "" && Number.isFinite(downPercent);
   const validBalloonDraft = balloonPercentDraft !== "" && Number.isFinite(balloonPercent);
   const generalUnit = sales?.units.find(row => row.id === unitId);
   const generalPolicy = getProposalPlanPolicy(sales?.policies.find(row => row.id === basePolicy?.id), commercialPlan);
-  const down = cash ? salePrice : pricingRequired ? (proposalPercentageAmount(investor ? price : salePrice, downPercent) || 0) : roundMoney((investor ? price : salePrice) * (Number.isFinite(downPercent) ? downPercent : 0) / 100);
-  const downCount = seasonal || cash ? 1 : requestedDownCount;
+  const down = commercialQuote?.entry_net_amount ?? (cash ? salePrice : pricingRequired ? (proposalPercentageAmount(investor ? price : salePrice, downPercent) || 0) : roundMoney((investor ? price : salePrice) * (Number.isFinite(downPercent) ? downPercent : 0) / 100));
   const monthlyRate = policyMonthlyRate(policy, months);
   const downRate = policyEntryRate(policy, downCount);
   const downFrequency = policy?.down_payment_frequency_days || 30;
@@ -90,7 +91,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const investorBalloonAmount = Number(configuration?.construction_balloon_amount || 0);
   const maxBalloonCount = investor ? (constructionCount === maxConstructionCount && constructionTotal >= investorBalloonCount * investorBalloonAmount ? investorBalloonCount : 0) : seasonal ? maxSafraBalloons : maximumBalloons(policy, months);
   const balloonCount = cash ? 0 : seasonal ? (seasonalBalance > 0 || pricingRequired ? safraBalloonCount : 0) : withBalloons ? (investor ? maxBalloonCount : Math.min(requestedBalloonCount, maxBalloonCount)) : 0;
-  const balloons = cash ? 0 : seasonal ? seasonalBalance : withBalloons ? (investor ? roundMoney(investorBalloonCount * investorBalloonAmount) : pricingRequired ? (proposalPercentageAmount(salePrice, balloonPercent) || 0) : roundMoney(salePrice * (Number.isFinite(balloonPercent) ? balloonPercent : 0) / 100)) : 0;
+  const balloons = cash ? 0 : seasonal ? seasonalBalance : withBalloons ? (investor ? roundMoney(investorBalloonCount * investorBalloonAmount) : pricingRequired ? (proposalPercentageAmount(entryDiscountEnabled ? price : salePrice, balloonPercent) || 0) : roundMoney(salePrice * (Number.isFinite(balloonPercent) ? balloonPercent : 0) / 100)) : 0;
   const principal = roundMoney(salePrice - down - (investor ? constructionTotal : balloons));
   const plan = pricingRequired && !commercialQuote ? [] : buildProposalPlan({ commercialPlan, commercialQuote, salePrice, downPayment: down, downCount, downDue, downRate, downFrequencyDays: downFrequency, months, monthlyRate, method, firstDue, graceMonths: policy?.grace_months || 0, balloonTotal: balloons, balloonCount, balloonFrequency: policy?.balloon_frequency_months || 12, constructionTotal, constructionCount, constructionFirstDue, firstBalloonDue: seasonal ? firstBalloonDue : undefined });
   const monthlyRows = plan.filter(row => row.installment_type === "mensal");
@@ -114,7 +115,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const validSchedule = plan.length > 0 && downDue >= today() && (cash || (seasonal ? balloons === 0 || firstBalloonDue >= suggestedFirstDue : firstDue >= suggestedFirstDue && (!investor || constructionFirstDue >= downDue)));
   const planTerms = { first_due: seasonal || cash ? null : firstDue, down_due: downDue, balloon_count: balloonCount, ...(commercialQuote ? { pricing: commercialQuote } : {}), ...(investor ? { construction_total: constructionTotal, construction_count: constructionCount, construction_first_due: constructionFirstDue } : {}), ...(seasonal && balloons > 0 ? { first_balloon_due: firstBalloonDue } : {}) };
 
-  const compliance = generalUnit ? proposalCompliance(generalUnit, generalPolicy, { salePrice, downPayment: down, downPaymentInstallments: downCount, installments: months, balloonTotal: balloons }) : { requiresApproval: false, reasons: [] };
+  const compliance = generalUnit ? proposalCompliance(generalUnit, generalPolicy, { salePrice, downPayment: down, downPaymentInstallments: downCount, installments: months, balloonTotal: balloons, entryBaseAmount: commercialQuote?.entry_base_amount, baseAmount: commercialQuote?.entry_discount_version ? price : undefined }) : { requiresApproval: false, reasons: [] };
 
   function resetPlan(code: ProposalPlanCode, selectedPolicy = basePolicy) {
     const effective = getProposalPlanPolicy(selectedPolicy, code);
@@ -215,7 +216,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
           {unit && <div className={styles.lotSummary}><strong>{unit.unit_code} · {unit.area} m²</strong><span>{money.format(Number(unit.price_per_sqm || unit.list_price / unit.area))}/m²</span><span>Valor de tabela: {money.format(unit.list_price)}</span></div>}
           <label className={styles.proposalLabel}>{pricingRequired ? "Valor base (antes do desconto do plano)" : "Valor proposto"}<CurrencyInput name={pricingRequired ? "base_amount" : "sale_price"} value={price} onValueChange={setPrice} /></label>
           {commercialQuote && <div className={styles.priceBreakdown} aria-live="polite">
-            <span>{investor ? "Desconto aplicado somente às obras" : "Desconto automático do plano"}<strong data-testid="plan-discount">{money.format(commercialQuote.discount_amount)}</strong></span>
+            <span>{entryDiscountEnabled ? "Desconto total das etapas" : investor ? "Desconto aplicado somente às obras" : "Desconto automático do plano"}<strong data-testid="plan-discount">{money.format(commercialQuote.discount_amount)}</strong></span>
             <span>Valor após o desconto<strong data-testid="net-sale-price">{money.format(salePrice)}</strong></span>
             <small>O desconto é aplicado uma única vez. Alterações no valor base continuam sujeitas à política de aprovação.</small>
           </div>}
@@ -227,12 +228,13 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
           <div className={styles.calculatedBox}><span>Valor a pagar: <strong data-testid="cash-amount">{money.format(salePrice)}</strong></span><span>Economia: <strong>{money.format(commercialQuote?.discount_amount || 0)}</strong></span></div>
         </fieldset> : <fieldset disabled={busy || !policy} className={styles.proposalSection}>
           <legend>3. Entrada em percentual</legend>
-          <p>{investor ? "A entrada é calculada sobre o valor base, sem juros. O desconto nas obras não altera esta etapa." : seasonal ? "Entrada à vista, calculada sobre o valor após o desconto. Todo o saldo será distribuído nos balões anuais, sem juros." : "O percentual permanece fixo quando você ajusta o valor da proposta."}</p>
+          <p>{entryDiscountEnabled ? `Entrada calculada sobre o valor base, sem juros. Desconto de até ${percentLabel(Number(configuration?.entry_discount_max_pct || 0))} em 1x, reduzido proporcionalmente até zero em ${configuration?.entry_discount_max_installments}x.` : investor ? "A entrada é calculada sobre o valor base, sem juros. O desconto nas obras não altera esta etapa." : seasonal ? "Entrada à vista, calculada sobre o valor após o desconto. Todo o saldo será distribuído nos balões anuais, sem juros." : "O percentual permanece fixo quando você ajusta o valor da proposta."}</p>
           <div className={styles.formGrid}>
             <label>Entrada (%)<input required type="number" inputMode="decimal" min={minDownPercent} max={investor ? minDownPercent : seasonal && pricingRequired ? 99.99 : 100} readOnly={investor} step="0.01" value={downPercentDraft} onChange={e => setDownPercent(e.target.value)} /><small>{investor ? "Percentual do plano: " : "Mínimo: "}{percentLabel(minDownPercent / 100)}</small></label>
-            {!seasonal && <label>Parcelas da entrada<select value={downCount} onChange={e => { setDownCount(Number(e.target.value)); setDownDueOverride(null); setFirstDueOverride(null); }}>{Array.from({ length: maxDownCount }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n === 1 ? "À vista" : `${n} vezes`}</option>)}</select><small>{downRate ? `${percentLabel(downRate)} a.m. na entrada` : "Sem juros na entrada"}</small></label>}
+            {!seasonal && <label>Parcelas da entrada<select value={downCount} onChange={e => { setDownCount(Number(e.target.value)); setDownDueOverride(null); setFirstDueOverride(null); }}>{Array.from({ length: maxDownCount }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n === 1 ? "À vista" : `${n} vezes`}{entryDiscountEnabled ? ` · ${percentLabel(Number(configuration?.entry_discount_max_pct || 0) * Math.max(0, Number(configuration?.entry_discount_max_installments) - n) / (Number(configuration?.entry_discount_max_installments) - 1))} de desconto` : ""}</option>)}</select><small>{downRate ? `${percentLabel(downRate)} a.m. na entrada` : "Sem juros na entrada"}</small></label>}
           </div>
-          <div className={styles.calculatedBox}><span>Entrada: <strong data-testid="entry-total">{money.format(down)}</strong></span>{seasonal ? <span>{down > 0 ? "À vista · sem juros" : "Sem entrada, conforme a política comercial"}</span> : <span>{downCount} × <strong>{money.format(entryRows[0]?.amount || 0)}</strong>{downRate ? " com juros" : " sem juros"}</span>}</div>
+          {commercialQuote?.entry_discount_version === 1 && <div className={styles.priceBreakdown} aria-live="polite"><span>Entrada antes do desconto<strong data-testid="entry-base">{money.format(commercialQuote.entry_base_amount || 0)}</strong></span><span>Desconto na entrada · {percentLabel(commercialQuote.entry_discount_rate || 0)}<strong data-testid="entry-discount">− {money.format(commercialQuote.entry_discount_amount || 0)}</strong></span><small>O desconto reduz o valor da venda e não é transferido para o saldo financiado.</small></div>}
+          <div className={styles.calculatedBox}><span>{entryDiscountEnabled ? "Entrada a pagar" : "Entrada"}: <strong data-testid="entry-total">{money.format(down)}</strong></span>{seasonal ? <span>{down > 0 ? "À vista · sem juros" : "Sem entrada, conforme a política comercial"}</span> : <span>{downCount} × <strong>{money.format(entryRows[0]?.amount || 0)}</strong>{downRate ? " com juros" : " sem juros"}</span>}</div>
           {!seasonal && <p className={styles.proposalHint}>Entrada parcelada: primeiro vencimento sugerido para o próximo mês.</p>}
         </fieldset>}
 
@@ -310,8 +312,8 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
           : <div className={styles.monthlyHighlight}><span>{investor ? "Mensal do saldo após as obras" : "Primeira mensal"}</span><strong data-testid="first-monthly">{validAmounts && validTerm ? money.format(monthlyRows[0]?.amount || 0) : "—"}</strong><small>{months} mensais · {methodLabels[method]}</small>{investor && <small>Primeiro vencimento: {dateLabel(monthlyRows[0]?.due_date || "")}</small>}{method === "sacoc" && <span>Última: {validAmounts && validTerm ? money.format(monthlyRows.at(-1)?.amount || 0) : "—"}</span>}</div>}
         <dl>
           <div><dt>{commercialQuote ? "Valor base" : "Valor do lote"}</dt><dd>{money.format(price)}</dd></div>
-          {commercialQuote && <><div><dt>{investor ? "Desconto nas obras" : "Desconto do plano"} · {percentLabel(investor ? commercialQuote.construction_discount_rate : commercialQuote.discount_rate)}</dt><dd>− {money.format(commercialQuote.discount_amount)}</dd></div><div><dt>Valor após o desconto</dt><dd>{money.format(salePrice)}</dd></div></>}
-          {!cash && <><div><dt>Entrada · {validDownDraft ? percentLabel(downPercent / 100) : "—"}</dt><dd>{validDownDraft ? money.format(down) : "—"}</dd></div>
+          {commercialQuote && <>{entryDiscountEnabled ? <><div><dt>Desconto na entrada · {percentLabel(commercialQuote.entry_discount_rate || 0)}</dt><dd>− {money.format(commercialQuote.entry_discount_amount || 0)}</dd></div>{investor && <div><dt>Desconto nas obras · {percentLabel(commercialQuote.construction_discount_rate)}</dt><dd>− {money.format(commercialQuote.construction_discount_amount)}</dd></div>}</> : <div><dt>{investor ? "Desconto nas obras" : "Desconto do plano"} · {percentLabel(investor ? commercialQuote.construction_discount_rate : commercialQuote.discount_rate)}</dt><dd>− {money.format(commercialQuote.discount_amount)}</dd></div>}<div><dt>Valor após os descontos</dt><dd>{money.format(salePrice)}</dd></div></>}
+          {!cash && <><div><dt>{entryDiscountEnabled ? "Entrada após o desconto" : "Entrada · " + (validDownDraft ? percentLabel(downPercent / 100) : "—")}</dt><dd>{validDownDraft ? money.format(down) : "—"}</dd></div>
             {investor && <div><dt>Obras{commercialQuote?.construction_discount_amount ? " após o desconto" : " · " + percentLabel(Number(configuration?.construction_pct || 0))}</dt><dd>{money.format(constructionTotal)}</dd></div>}
             <div><dt>{investor ? "Balões incluídos nas obras" : seasonal ? "Saldo nos balões da safra" : "Principal dos balões"}</dt><dd>{money.format(balloons)}</dd></div>
             {interestOnBalloons && withBalloons && <><div><dt>Juros dos balões</dt><dd>{money.format(balloonInterest)}</dd></div><div><dt>Balões com juros</dt><dd>{money.format(balloonPayments)}</dd></div></>}

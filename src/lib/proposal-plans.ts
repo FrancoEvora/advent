@@ -24,6 +24,8 @@ export type ProposalPlanConfig = {
   max_discount_pct?: number;
   max_balloon_count?: number;
   construction_discount_max_pct?: number;
+  entry_discount_max_pct?: number;
+  entry_discount_max_installments?: number;
   balloon_interest_mode?: "none" | "compound_monthly";
 };
 
@@ -39,6 +41,13 @@ export type ProposalCommercialQuote = {
   construction_discount_amount: number;
   construction_net_amount: number;
   balloon_interest_mode: "none" | "compound_monthly";
+  entry_discount_version?: 1;
+  entry_base_pct?: number;
+  entry_base_amount?: number;
+  entry_installments?: number;
+  entry_discount_rate?: number;
+  entry_discount_amount?: number;
+  entry_net_amount?: number;
 };
 
 export type ProposalCommercialQuoteInput = {
@@ -47,6 +56,8 @@ export type ProposalCommercialQuoteInput = {
   policy: CommercialPolicy | undefined;
   balloonCount?: number;
   constructionCount?: number;
+  downPaymentPercent?: number;
+  downCount?: number;
 };
 
 export function proposalPlanLabel(code?: string | null): string {
@@ -176,6 +187,26 @@ export function quoteProposalPlan(input: ProposalCommercialQuoteInput): Proposal
     }
   } else return undefined;
 
+  let entry: Partial<ProposalCommercialQuote> = {};
+  if (version === 2 && (input.commercialPlan === "flex" || input.commercialPlan === "investidor")
+    && config.entry_discount_max_pct !== undefined) {
+    const maxCount = config.entry_discount_max_installments;
+    const count = input.downCount;
+    const percent = input.downPaymentPercent;
+    if (!isNumberIn(config.entry_discount_max_pct, 0, 1)
+      || !isIntegerIn(maxCount, 2, 36) || !isIntegerIn(count, 1, maxCount)
+      || !isNumberIn(percent, 0, 100)) return undefined;
+    const fraction = Number((percent / 100).toFixed(12));
+    if (input.commercialPlan === "investidor" && Math.abs(fraction - Number(config.down_payment_pct)) > 1e-10) return undefined;
+    if (fraction < Number(input.policy?.min_down_payment_pct ?? 0)) return undefined;
+    const entryBase = percentageAmount(base, fraction);
+    const entryDiscount = percentageAmount(entryBase, config.entry_discount_max_pct, maxCount - count, maxCount - 1);
+    entry = { entry_discount_version: 1, entry_base_pct: fraction, entry_base_amount: entryBase,
+      entry_installments: count, entry_discount_rate: config.entry_discount_max_pct * (maxCount - count) / (maxCount - 1),
+      entry_discount_amount: entryDiscount, entry_net_amount: roundMoney(entryBase - entryDiscount) };
+    discountAmount = roundMoney(discountAmount + entryDiscount);
+    discountRate = discountAmount / base;
+  }
   const net = roundMoney(base - discountAmount);
   if (net <= 0) return undefined;
   return {
@@ -184,6 +215,7 @@ export function quoteProposalPlan(input: ProposalCommercialQuoteInput): Proposal
     construction_base_amount: constructionBase, construction_discount_rate: constructionRate,
     construction_discount_amount: constructionDiscount, construction_net_amount: roundMoney(constructionBase - constructionDiscount),
     balloon_interest_mode: balloonInterestMode,
+    ...entry,
   };
 }
 
@@ -323,12 +355,22 @@ function quoteMatchesInput(input: ProposalPlanInput): boolean {
     || roundMoney(input.salePrice) !== quote.net_amount) return false;
   if (quote.calculation_version === 1 && (quote.discount_amount !== 0 || quote.construction_discount_amount !== 0
     || quote.balloon_interest_mode !== "none")) return false;
+  const hasEntry = quote.entry_discount_version !== undefined;
+  const entryDiscount = hasEntry ? quote.entry_discount_amount! : 0;
+  if (hasEntry && (quote.entry_discount_version !== 1 || quote.calculation_version !== 2
+    || !["flex", "investidor"].includes(input.commercialPlan)
+    || ![quote.entry_base_amount, quote.entry_discount_amount, quote.entry_net_amount].every(value => isNumberIn(value, 0, 1e9) && roundMoney(value) === value)
+    || !isNumberIn(quote.entry_base_pct, 0, 1) || !isNumberIn(quote.entry_discount_rate, 0, 1)
+    || quote.entry_installments !== input.downCount || input.downRate !== 0
+    || quote.entry_base_amount !== percentageAmount(quote.base_amount, quote.entry_base_pct!)
+    || roundMoney(quote.entry_base_amount! - entryDiscount) !== quote.entry_net_amount
+    || quote.entry_net_amount !== roundMoney(input.downPayment))) return false;
   if (input.commercialPlan === "investidor") {
     if (roundMoney(input.constructionTotal ?? NaN) !== quote.construction_net_amount
-      || quote.discount_amount !== quote.construction_discount_amount) return false;
+      || quote.discount_amount !== roundMoney(quote.construction_discount_amount + entryDiscount)) return false;
   } else if (quote.construction_base_amount !== 0 || quote.construction_discount_amount !== 0
     || quote.construction_net_amount !== 0 || quote.construction_discount_rate !== 0) return false;
-  if (input.commercialPlan === "flex") return quote.discount_amount === 0 && quote.discount_rate === 0
+  if (input.commercialPlan === "flex") return quote.discount_amount === entryDiscount && (hasEntry || quote.discount_rate === 0)
     && quote.balloon_interest_mode === (quote.calculation_version === 2 ? "compound_monthly" : "none");
   return quote.balloon_interest_mode === "none";
 }

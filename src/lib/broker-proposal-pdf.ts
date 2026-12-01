@@ -58,8 +58,9 @@ export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Prom
   const pricing = savedProposalPricing(doc), balloonCharges = savedBalloonCharges(doc), discountDescription = proposalDiscountDescription(doc);
   if (pricing) {
     line(`Preço-base: ${money.format(pricing.base_amount)}`);
-    line(`${doc.commercial_plan === "investidor" ? "Desconto nas obras" : "Desconto do plano"}: ${money.format(pricing.discount_amount)}`);
+    line(`${pricing.entry_discount_version ? "Desconto total das etapas" : doc.commercial_plan === "investidor" ? "Desconto nas obras" : "Desconto do plano"}: ${money.format(pricing.discount_amount)}`);
     line(`Valor líquido do imóvel: ${money.format(pricing.net_amount)}`, true, 12);
+    if (pricing.entry_discount_version) line(`Entrada antes do desconto: ${money.format(pricing.entry_base_amount || 0)}. Desconto na entrada: ${money.format(pricing.entry_discount_amount || 0)}. Entrada a pagar: ${money.format(pricing.entry_net_amount || 0)}.`);
     if (discountDescription) line(discountDescription);
   } else line(`Valor do imóvel: ${money.format(doc.sale_price)}`, true, 12);
   const investor = doc.commercial_plan === "investidor";

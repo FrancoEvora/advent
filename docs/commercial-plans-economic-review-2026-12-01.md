@@ -1,5 +1,27 @@
 # Planos comerciais — revisão de 1º de dezembro de 2026
 
+## Entrada Flex e Construtor — desconto autorizado
+
+A entrada utiliza a mesma escala nos dois planos, sem juros:
+
+| Parcelas | Desconto somente sobre a entrada-base |
+| ---: | ---: |
+| 1 | 10% |
+| 2 | 8% |
+| 3 | 6% |
+| 4 | 4% |
+| 5 | 2% |
+| 6 | 0% |
+
+O percentual da entrada incide sobre o preço-base. Calcula-se a entrada-base em centavos e aplica-se o desconto uma única vez. A entrada líquida e o preço da venda são reduzidos pelo mesmo valor; o principal do saldo não aumenta. No Flex, o principal dos balões continua calculado sobre o preço-base e mantém juros de 0,60% a.m. No Construtor, somam-se os descontos da entrada e das obras, sobre as respectivas etapas, mantendo o saldo-base de 70%.
+
+Exemplo: preço-base R$ 400.000 e entrada-base de R$ 40.000. Em 1x, a entrada cai a R$ 36.000 e o preço líquido do Flex fica em R$ 396.000, com principal remanescente de R$ 360.000. No Construtor, com obras também em 1x, a entrada é R$ 36.000, as obras R$ 72.000, o preço líquido R$ 388.000 e o saldo a financiar R$ 280.000. Em 6x não há desconto na entrada.
+
+O servidor recalcula os descontos e registra a versão específica da entrada, sua base, percentual, prazo, desconto e valor líquido em `plan_terms.pricing`. Simulador geral, corretor, PDFs e documentos usam esses valores. Propostas submetidas anteriormente mantêm seus cronogramas e condições. Os controles de aprovação continuam considerando o desconto total e o preço mínimo; a exigência percentual da entrada é verificada sobre sua base anterior ao desconto.
+
+A publicação instala primeiro o cálculo compatível, publica a interface e só então ativa a escala. Validação inclui as seis opções na interface, comparação entre navegador e servidor em 307 cenários, cálculos de centavos, entrada zero, balões, Price/SACOC, combinação de descontos e persistência nos fluxos geral e do corretor.
+
+
 ## Condição vigente: taxa única de 0,60% ao mês
 
 A política ativa agora utiliza **0,60% ao mês em todos os prazos de financiamento do Flex e do Investidor/Construtor**, inclusive 240 meses. A taxa também se aplica à capitalização dos balões Flex e à SACOC. No Construtor, refere-se ao saldo após a etapa de obras; entrada e obras conservam suas condições. Permanecem o IPCA, os descontos, os limites e os cronogramas de propostas já salvas.

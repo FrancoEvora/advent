@@ -1,0 +1,110 @@
+"use client";
+
+import { useState } from "react";
+import { getProposalPlanConfig, getProposalPlanPolicy, proposalPlans, type ProposalPlanCode } from "@/lib/proposal-plans";
+import type { NegotiationPolicy } from "./types";
+
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const fieldName = (field: string) => `plan_investidor_${field}`;
+
+function configuredPlan(policy: NegotiationPolicy | null, code: ProposalPlanCode) {
+  return getProposalPlanConfig(policy ?? undefined, code) ?? (!policy && code === "flex" ? { enabled: true } : undefined);
+}
+
+function readNumber(form: FormData, field: string, label: string): number {
+  const raw = form.get(fieldName(field));
+  if (raw === null || String(raw).trim() === "") throw new Error(`Preencha ${label} do Plano Investidor/Construtor.`);
+  const value = Number(raw);
+  if (!Number.isFinite(value)) throw new Error(`Revise ${label} do Plano Investidor/Construtor.`);
+  return value;
+}
+
+/** Preserve all existing commercial parameters and edit only configured modalities. */
+export function readProposalPlanParameters(policy: NegotiationPolicy | null, form: FormData): Record<string, unknown> {
+  const parameters = { ...(policy?.parameters ?? {}) };
+  const original = isRecord(parameters.proposal_plans) ? parameters.proposal_plans : {};
+  const plans: Record<string, unknown> = { ...original };
+  const enabled = { flex: false, safra: false, investidor: false };
+  for (const plan of proposalPlans) {
+    const config = configuredPlan(policy, plan.id);
+    if (!config) continue; // A checkbox cannot create an unconfigured commercial plan.
+    const existing = original[plan.id];
+    enabled[plan.id] = form.get(`plan_${plan.id}_enabled`) === "on";
+    if (!(plan.id === "flex" && original.flex === undefined && enabled.flex)) {
+      plans[plan.id] = { ...(isRecord(existing) ? existing : {}), enabled: enabled[plan.id] };
+    }
+  }
+  const investor = getProposalPlanConfig(policy ?? undefined, "investidor");
+  if (investor && enabled.investidor) {
+    if (!Array.isArray(investor.allowed_terms) || !Array.isArray(investor.interest_rate_tiers)) {
+      throw new Error("Os prazos do Investidor/Construtor não estão configurados. Revise o cadastro antes de ativar essa modalidade.");
+    }
+    const entryPct = Number((readNumber(form, "down_pct", "o percentual da entrada") / 100).toFixed(6));
+    const constructionPct = Number((readNumber(form, "construction_pct", "o percentual de obras") / 100).toFixed(6));
+    if (entryPct <= 0 || constructionPct <= 0 || entryPct + constructionPct >= 1) {
+      throw new Error("Entrada e obras do Plano Investidor/Construtor devem ser maiores que zero e somar menos de 100%, preservando o saldo financiado.");
+    }
+    const maxConstruction = readNumber(form, "construction_count", "o prazo máximo de obras");
+    const balloonCount = readNumber(form, "balloon_count", "a quantidade de balões");
+    const balloonFrequency = readNumber(form, "balloon_frequency", "a frequência dos balões");
+    if (balloonCount > 0 && balloonCount * balloonFrequency > maxConstruction) {
+      throw new Error("O último balão do Investidor/Construtor deve vencer dentro do prazo máximo das obras.");
+    }
+    const tiers = investor.interest_rate_tiers?.map(tier => ({
+      ...tier,
+      monthly_interest_rate: Number((readNumber(form, `rate_${tier.max_installments}`, `os juros para ${tier.max_installments} parcelas`) / 100).toFixed(6)),
+    }));
+    plans.investidor = {
+      ...original.investidor as Record<string, unknown>,
+      enabled: true,
+      down_payment_pct: entryPct,
+      max_down_payment_installments: readNumber(form, "down_count", "o máximo de parcelas da entrada"),
+      construction_pct: constructionPct,
+      max_construction_installments: maxConstruction,
+      interest_rate_tiers: tiers,
+      construction_balloon_count: balloonCount,
+      construction_balloon_amount: readNumber(form, "balloon_amount", "o valor de cada balão"),
+      construction_balloon_frequency_months: balloonFrequency,
+    };
+    if (!policy || !getProposalPlanPolicy({ ...policy, parameters: { ...parameters, proposal_plans: plans } }, "investidor")) {
+      throw new Error("Revise os limites do Investidor/Construtor: parcelas e frequência devem ser inteiras, juros entre 0% e 10% ao mês e balões compatíveis com as obras. Os prazos de financiamento configurados devem ser preservados.");
+    }
+  }
+  if (!Object.values(enabled).some(Boolean)) throw new Error("Mantenha pelo menos uma modalidade ativa para permitir novas propostas.");
+  if (Object.keys(plans).length > 0 || parameters.proposal_plans !== undefined) parameters.proposal_plans = plans;
+  return parameters;
+}
+
+export function ProposalPlanPolicyFields({ policy, disabled = false }: { policy: NegotiationPolicy | null; disabled?: boolean }) {
+  const [enabled, setEnabled] = useState(() => Object.fromEntries(proposalPlans.map(plan => [plan.id, configuredPlan(policy, plan.id)?.enabled ?? false])) as Record<ProposalPlanCode, boolean>);
+  const investor = getProposalPlanConfig(policy ?? undefined, "investidor");
+  const tiers = Array.isArray(investor?.interest_rate_tiers) ? investor.interest_rate_tiers : [];
+  return <section aria-labelledby="policy-plans-title">
+    <h3 id="policy-plans-title">Modalidades de proposta</h3>
+    <p>Defina quais planos estarão disponíveis aos corretores. As propostas já registradas mantêm suas condições.</p>
+    <div className="form-grid three">
+      {proposalPlans.map(plan => {
+        const config = configuredPlan(policy, plan.id);
+        return <label className="checkbox-line" key={plan.id}>
+          <input name={`plan_${plan.id}_enabled`} type="checkbox" disabled={disabled || !config} checked={enabled[plan.id]} onChange={event => setEnabled(previous => ({ ...previous, [plan.id]: event.target.checked }))} />
+          <span>{plan.title}{!config && <small> · Não configurado nesta política</small>}</span>
+        </label>;
+      })}
+    </div>
+    <p className="hint">Flex e Safra seguem a entrada, os juros e os limites da política comercial. No Safra, o corretor define o primeiro vencimento dos balões.</p>
+    {investor ? <details open><summary>Condições do Plano Investidor/Construtor</summary>
+      <p>Entrada e obras sem juros. O percentual restante compõe o saldo financiado. Os balões integram o valor das obras.</p>
+      <fieldset className="form-grid three" disabled={disabled || !enabled.investidor} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        <label>Entrada do plano (%)<input name={fieldName("down_pct")} type="number" min="0.01" max="99.99" step="0.01" required defaultValue={investor.down_payment_pct === undefined ? "" : investor.down_payment_pct * 100} /></label>
+        <label>Máximo de parcelas da entrada<input name={fieldName("down_count")} type="number" min="1" max="36" step="1" required defaultValue={investor.max_down_payment_installments ?? ""} /></label>
+        <label>Obras (%)<input name={fieldName("construction_pct")} type="number" min="0.01" max="99.99" step="0.01" required defaultValue={investor.construction_pct === undefined ? "" : investor.construction_pct * 100} /></label>
+        <label>Máximo de parcelas das obras<input name={fieldName("construction_count")} type="number" min="1" max="360" step="1" required defaultValue={investor.max_construction_installments ?? ""} /></label>
+        {tiers.map(tier => <label key={tier.max_installments}>Juros do saldo em {tier.max_installments}x (% a.m.)<input name={fieldName(`rate_${tier.max_installments}`)} type="number" min="0" max="10" step="0.001" required defaultValue={tier.monthly_interest_rate * 100} /></label>)}
+        <label>Quantidade de balões de obras<input name={fieldName("balloon_count")} type="number" min="0" max="30" step="1" required defaultValue={investor.construction_balloon_count ?? ""} /><small>Zero desabilita os balões neste plano.</small></label>
+        <label>Valor de cada balão (R$)<input name={fieldName("balloon_amount")} type="number" min="0" max="1000000000" step="0.01" required defaultValue={investor.construction_balloon_amount ?? ""} /></label>
+        <label>Frequência dos balões (meses)<input name={fieldName("balloon_frequency")} type="number" min="1" max="360" step="1" required defaultValue={investor.construction_balloon_frequency_months ?? ""} /></label>
+      </fieldset>
+      <p className="hint">Prazos do saldo: {Array.isArray(investor.allowed_terms) ? investor.allowed_terms.join(" ou ") : "não configurados"} parcelas. Os balões são oferecidos no prazo máximo das obras, desde que caibam no valor dessa etapa.</p>
+    </details> : <p className="hint">O Investidor/Construtor ficará disponível quando suas condições forem cadastradas para este empreendimento.</p>}
+  </section>;
+}

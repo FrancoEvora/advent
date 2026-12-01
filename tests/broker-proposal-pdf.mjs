@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const ts = require("typescript");
 require.extensions[".ts"] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
 const { createBrokerProposalPdf } = require("../src/lib/broker-proposal-pdf.ts");
-const { buildBrokerPlan } = require("../src/lib/broker-payment-plan.ts");
+const { buildBrokerPlan, calendarMonth } = require("../src/lib/broker-payment-plan.ts");
 const { PDFDocument } = require("pdf-lib");
 const output = fs.mkdtempSync(path.join(os.tmpdir(), "broker-pdf-"));
 for (const months of [3, 96, 360]) {
@@ -28,3 +28,27 @@ for (const months of [3, 96, 360]) {
   if (balloonCount) assert.match(text, /30\/03\/2035/);
   console.log(JSON.stringify({ file, pages: pdf.getPageCount(), bytes: bytes.length }));
 }
+
+// Investment stages and seasonal balloon dates must remain explicit in the document.
+const investorRows=[];
+const add=(installment_type,due_date,amount,phase)=>investorRows.push({installment_number:investorRows.length+1,installment_type,due_date,amount,phase});
+for(let i=0;i<6;i++)add("entrada",calendarMonth("2027-01-31",i),6600,"entrada");
+for(let i=0;i<24;i++)add("reforco",calendarMonth("2027-01-31",i),1700,"obras");
+for(let i=0;i<180;i++)add("mensal",calendarMonth("2029-01-31",i),2811.55,"saldo");
+for(let i=1;i<=4;i++)add("balao",calendarMonth("2027-01-31",i*6-1),9600,"obras");
+const investorFile=path.join(output,"conferencia-investidor.pdf");
+fs.writeFileSync(investorFile,await createBrokerProposalPdf({customer_name:"Cliente de teste",project_name:"Projeto de teste",unit_code:"TEST-B02",area:360,sale_price:396000,down_payment:39600,balloon_total:38400,monthly_interest_rate:.0075,indexer:"IPCA",amortization_method:"price",commercial_plan:"investidor",plan_terms:{construction_total:79200,construction_count:24,construction_first_due:"2027-01-31"},payment_plan:investorRows}));
+const investorText=execFileSync("pdftotext",[investorFile,"-"],{encoding:"utf8"}).replace(/\s+/g," ");
+assert.match(investorText,/Modalidade: Plano Investidor/);
+assert.match(investorText,/Durante as obras: R\$ 79\.200,00/);
+assert.match(investorText,/Saldo a financiar após as obras: R\$ 277\.200,00/);
+assert.match(investorText,/24 parcelas de obras/);
+assert.equal((investorText.match(/Balão de obras/g)||[]).length,4);
+assert.ok(!investorText.includes("undefined"));
+const safraFile=path.join(output,"conferencia-safra.pdf");
+fs.writeFileSync(safraFile,await createBrokerProposalPdf({customer_name:"Cliente de teste",project_name:"Projeto de teste",unit_code:"TEST-C03",area:300,sale_price:100000,down_payment:10000,balloon_total:20000,monthly_interest_rate:0,indexer:"IPCA",amortization_method:"price",commercial_plan:"safra",plan_terms:{first_balloon_due:"2027-08-15"},payment_plan:[{installment_number:1,installment_type:"entrada",due_date:"2027-01-15",amount:10000},{installment_number:2,installment_type:"mensal",due_date:"2027-02-15",amount:70000},{installment_number:3,installment_type:"balao",due_date:"2027-08-15",amount:20000}]}));
+const safraText=execFileSync("pdftotext",[safraFile,"-"],{encoding:"utf8"}).replace(/\s+/g," ");
+assert.match(safraText,/Modalidade: Plano Safra/);
+assert.match(safraText,/Balão de safra/);
+assert.match(safraText,/15\/08\/2027/);
+console.log(JSON.stringify({investorFile,safraFile}));

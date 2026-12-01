@@ -1,17 +1,110 @@
 import { policyMonthlyRate, maximumBalloons } from "@/lib/commercial-policy";
+import { getProposalPlanPolicy, type ProposalPlanCode } from "@/lib/proposal-plans";
 import { getSupabase } from "@/lib/supabase";
 import type { ErpData } from "../../types";
 import { buyerSnapshot } from "../buyer-profile";
 import type { SalesData } from "./types";
 import { proposalCompliance } from "./utils";
 import type { AmortizationMethod, PaymentRow } from "@/lib/broker-payment-plan";
-export type GeneralProposalTerms = { unitId: string; leadId: string; price: number; down: number; downCount: number; downFirstDue: string; months: number; balloons: number; balloonCount: number; firstDue: string; method: AmortizationMethod; plan: PaymentRow[] };
+
+export type GeneralProposalTerms = {
+  unitId: string; leadId: string; policyId: string; commercialPlan: ProposalPlanCode;
+  price: number; down: number; downCount: number; downFirstDue: string; months: number;
+  balloons: number; balloonCount: number; firstDue: string; method: AmortizationMethod;
+  plan: PaymentRow[]; constructionTotal?: number; constructionCount?: number;
+  constructionFirstDue?: string; firstBalloonDue?: string;
+};
+
 export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms: GeneralProposalTerms, form: FormData) {
- const { unitId, leadId, price, down, downCount, downFirstDue, months, balloons, balloonCount, method, plan } = terms;
- const unit = sales.units.find(row => row.id === unitId);
- const project = unit?.project_id;
- const policy = sales.policies.find(row => row.project_id === project && row.active);
- const lead = data.crmRecords.find(row => row.id === leadId);
- const compliance = unit ? proposalCompliance(unit, policy, { salePrice: price, downPayment: down, downPaymentInstallments: downCount, installments: months, balloonTotal: balloons }) : { requiresApproval: false, reasons: [] };
-if(!unit)throw new Error("Selecione a unidade");if(!policy||!Number.isInteger(months)||months<1||months>policy.max_installments)throw new Error("Prazo fora da política comercial.");if(balloons>0&&(balloonCount<1||balloonCount>maximumBalloons(policy,months)))throw new Error("Quantidade de balões fora da política comercial.");const client=getSupabase();if(!client)throw new Error("Supabase indisponível");const payload={amortization_method:method,negotiation_policy_id:policy.id,organization_id:data.organization.id,project_id:project,unit_id:unit.id,crm_record_id:leadId||null,contact_id:lead?.contact_id||null,customer_name:lead?.person_name||String(form.get("customer_name")),customer_document:lead?.cpf_cnpj||String(form.get("customer_document")||"")||null,customer_email:lead?.email||String(form.get("customer_email")||"")||null,customer_phone:lead?.phone||String(form.get("customer_phone")||"")||null,customer_address:{postal_code:lead?.postal_code,street:lead?.street,address_number:lead?.address_number,complement:lead?.complement,neighborhood:lead?.neighborhood,city:lead?.city,state:lead?.state,country:lead?.country},customer_profile:buyerSnapshot(lead),status:"submetida",list_price:Number(unit.list_price),sale_price:price,down_payment:down,down_payment_installments_count:downCount,down_payment_first_due_date:downFirstDue,installments_count:months,monthly_interest_rate:policyMonthlyRate(policy,months),indexer:policy?.indexer||"IPCA",grace_months:Number(policy?.grace_months||0),balloon_total:balloons,payment_plan:plan,conditions_text:String(form.get("conditions_text")||"")||null,valid_until:new Date(Date.now()+(policy?.proposal_validity_days||5)*86400000).toISOString(),requires_approval:compliance.requiresApproval,created_by:data.session.user.id};const inserted=await client.from("crm_proposals").insert(payload).select("*").single();if(inserted.error)throw inserted.error;const proposal=inserted.data;const rows=plan.map(i=>({organization_id:data.organization.id,proposal_id:proposal.id,installment_number:i.installment_number,installment_type:i.installment_type,due_date:i.due_date,amount:i.amount,status:"planejada"}));if(rows.length){const r=await client.from("crm_proposal_installments").insert(rows);if(r.error)throw r.error;}if(compliance.requiresApproval||proposal.approval_status==="pendente"){const r=await client.from("crm_proposal_approvals").insert({organization_id:data.organization.id,proposal_id:proposal.id,requested_by:data.session.user.id,status:"pendente",reason:compliance.reasons.join(" · "),snapshot:{unit:unit.unit_code,list_price:unit.list_price,sale_price:price,down_payment:down,down_payment_installments:downCount,installments:months,balloon_total:balloons}});if(r.error)throw r.error;}else { const r=await client.from("crm_proposals").update({status:"aprovada"}).eq("id",proposal.id); if(r.error)throw r.error; }return proposal;
+  const { unitId, leadId, price, down, downCount, downFirstDue, months, balloons, balloonCount, method, plan, commercialPlan } = terms;
+  const unit = sales.units.find(row => row.id === unitId);
+  if (!unit) throw new Error("Selecione a unidade.");
+  const basePolicy = sales.policies.find(row => row.id === terms.policyId && row.project_id === unit.project_id && row.active);
+  const policy = getProposalPlanPolicy(basePolicy, commercialPlan);
+  if (!policy || !Number.isInteger(months) || months < 1 || months > policy.max_installments) {
+    throw new Error("Plano indisponível ou prazo fora da política comercial.");
+  }
+  const maxBalloonCount = commercialPlan === "safra" ? Number(policy.parameters?.annual_balloon_max_count ?? 4) : maximumBalloons(policy, months);
+  if (balloons > 0 && (!Number.isInteger(balloonCount) || balloonCount < 1 || balloonCount > maxBalloonCount)) {
+    throw new Error("Quantidade de balões fora da política comercial.");
+  }
+  const lead = data.crmRecords.find(row => row.id === leadId);
+  const compliance = proposalCompliance(unit, policy, { salePrice: price, downPayment: down, downPaymentInstallments: downCount, installments: months, balloonTotal: balloons });
+  const client = getSupabase();
+  if (!client) throw new Error("Supabase indisponível.");
+  const planTerms = {
+    first_due: terms.firstDue,
+    down_due: downFirstDue,
+    balloon_count: balloonCount,
+    ...(commercialPlan === "investidor" ? {
+      construction_count: terms.constructionCount,
+      construction_first_due: terms.constructionFirstDue,
+    } : {}),
+    ...(commercialPlan === "safra" && balloons > 0 ? { first_balloon_due: terms.firstBalloonDue } : {}),
+  };
+  const payload = {
+    amortization_method: method,
+    negotiation_policy_id: policy.id,
+    commercial_plan: commercialPlan,
+    plan_terms: planTerms,
+    organization_id: data.organization.id,
+    project_id: unit.project_id,
+    unit_id: unit.id,
+    crm_record_id: leadId || null,
+    contact_id: lead?.contact_id || null,
+    customer_name: lead?.person_name || String(form.get("customer_name") || ""),
+    customer_document: lead?.cpf_cnpj || String(form.get("customer_document") || "") || null,
+    customer_email: lead?.email || String(form.get("customer_email") || "") || null,
+    customer_phone: lead?.phone || String(form.get("customer_phone") || "") || null,
+    customer_address: { postal_code: lead?.postal_code, street: lead?.street, address_number: lead?.address_number, complement: lead?.complement, neighborhood: lead?.neighborhood, city: lead?.city, state: lead?.state, country: lead?.country },
+    customer_profile: buyerSnapshot(lead),
+    status: "submetida",
+    list_price: Number(unit.list_price),
+    sale_price: price,
+    down_payment: down,
+    down_payment_installments_count: downCount,
+    down_payment_first_due_date: downFirstDue,
+    installments_count: months,
+    monthly_interest_rate: policyMonthlyRate(policy, months),
+    indexer: policy.indexer || "IPCA",
+    grace_months: Number(policy.grace_months || 0),
+    balloon_total: balloons,
+    payment_plan: plan,
+    conditions_text: String(form.get("conditions_text") || "") || null,
+    valid_until: new Date(Date.now() + (policy.proposal_validity_days || 5) * 86400000).toISOString(),
+    requires_approval: compliance.requiresApproval,
+    created_by: data.session.user.id,
+  };
+  const inserted = await client.from("crm_proposals").insert(payload).select("*").single();
+  if (inserted.error) throw inserted.error;
+  const proposal = inserted.data;
+  // The trigger validates the selected plan and returns its canonical schedule.
+  // Persist those amounts and dates, rather than a possibly stale browser simulation.
+  if (!Array.isArray(proposal.payment_plan)) throw new Error("A proposta foi registrada, mas o cronograma não retornou. Atualize a tela antes de continuar.");
+  const rows = (proposal.payment_plan as PaymentRow[]).map(row => ({
+    organization_id: data.organization.id, proposal_id: proposal.id,
+    installment_number: row.installment_number, installment_type: row.installment_type,
+    due_date: row.due_date, amount: row.amount, status: "planejada",
+  }));
+  if (rows.length) {
+    const result = await client.from("crm_proposal_installments").insert(rows);
+    if (result.error) throw result.error;
+  }
+  if (compliance.requiresApproval || proposal.approval_status === "pendente") {
+    const result = await client.from("crm_proposal_approvals").insert({
+      organization_id: data.organization.id, proposal_id: proposal.id,
+      requested_by: data.session.user.id, status: "pendente", reason: compliance.reasons.join(" · "),
+      snapshot: {
+        unit: unit.unit_code, list_price: unit.list_price, sale_price: proposal.sale_price,
+        down_payment: proposal.down_payment, down_payment_installments: proposal.down_payment_installments_count,
+        installments: proposal.installments_count, balloon_total: proposal.balloon_total,
+        commercial_plan: proposal.commercial_plan, plan_terms: proposal.plan_terms,
+      },
+    });
+    if (result.error) throw result.error;
+  } else {
+    const result = await client.from("crm_proposals").update({ status: "aprovada" }).eq("id", proposal.id);
+    if (result.error) throw result.error;
+  }
+  return proposal;
 }

@@ -30,19 +30,21 @@ begin
     assert exists(select 1 from jsonb_array_elements(rows) row where row->>'installment_type'='balao' and (row->>'due_date')::date=(first_due+interval '11 months')::date),'Flex annual balloon date changed';
   end loop;
 
-  -- Safra accepts a chosen season in the current year, without moving monthlys.
-  first_balloon:=(first_due+interval '2 months')::date;
-  terms:=terms||jsonb_build_object('commercial_plan','safra','months',24,'monthly_rate',0.0033,'balloon_count',2,'first_balloon_due',first_balloon);
+  -- Safra now consists of cash entry plus up to four interest-free annual payments.
+  first_balloon:=(due+interval '12 months')::date;
+  terms:=terms||jsonb_build_object('commercial_plan','safra','down_count',1,'months',0,'monthly_rate',0,
+    'balloon_total',360000,'balloon_count',4,'first_balloon_due',first_balloon);
   result:=private.build_commercial_proposal_plan(p,terms); rows:=result->'payment_plan';
-  assert (result->'plan_terms'->>'first_due')::date=first_due,'Safra moved monthly payments';
+  assert result->'plan_terms'->'first_due'='null'::jsonb,'Safra retained a monthly schedule';
+  assert jsonb_array_length(rows)=5,'Safra must contain one entry plus four balloons';
+  assert not exists(select 1 from jsonb_array_elements(rows) row where row->>'installment_type'='mensal'),'Safra contains monthly installments';
   assert (select min((row->>'due_date')::date) from jsonb_array_elements(rows) row where row->>'installment_type'='balao')=first_balloon,'Safra first season mismatch';
-  assert (select max((row->>'due_date')::date) from jsonb_array_elements(rows) row where row->>'installment_type'='balao')=(first_balloon+interval '12 months')::date,'Safra next year mismatch';
-  assert (select sum((row->>'amount')::numeric) from jsonb_array_elements(rows) row where row->>'installment_type'='balao')=160000,'Safra changed nominal balloon total';
-  result:=private.build_commercial_proposal_plan(p,terms||'{"months":6,"balloon_count":1}'::jsonb);
-  assert jsonb_array_length(result->'payment_plan')=10,'Safra should allow one current-year season within a six-month term';
+  assert (select max((row->>'due_date')::date) from jsonb_array_elements(rows) row where row->>'installment_type'='balao')=(first_balloon+interval '36 months')::date,'Safra annual calendar mismatch';
+  assert (select sum((row->>'amount')::numeric) from jsonb_array_elements(rows) row)=400000,'Safra added interest or lost principal';
   for variant in select value from jsonb_array_elements(jsonb_build_array(
-    jsonb_build_object('first_balloon_due',first_due-1),jsonb_build_object('balloon_count',3),
-    jsonb_build_object('balloon_total',160001),jsonb_build_object('monthly_rate',0))) loop
+    jsonb_build_object('first_balloon_due',due),jsonb_build_object('balloon_count',5),
+    jsonb_build_object('balloon_total',160000),jsonb_build_object('monthly_rate',0.0033),
+    jsonb_build_object('down_count',2),jsonb_build_object('months',1))) loop
     begin
       perform private.build_commercial_proposal_plan(p,terms||variant);
       raise exception 'Invalid Safra terms accepted: %',variant using errcode='XX000';
@@ -134,7 +136,7 @@ begin
         'down_due',due,'first_due',((due+interval '5 months')::date+interval '1 month')::date,
         'conditions','ROLLBACK ONLY: commercial modality regression');
       if code='safra' then
-        terms:=terms||jsonb_build_object('balloon_total',100000,'balloon_count',4,'first_balloon_due',(due+interval '8 months')::date);
+        terms:=terms||jsonb_build_object('down_count',1,'months',0,'monthly_rate',0,'balloon_total',356400,'balloon_count',4,'first_balloon_due',(due+interval '12 months')::date);
       elsif code='investidor' then
         terms:=terms||jsonb_build_object('balloon_total',38400,'balloon_count',4,'construction_count',24,
           'construction_first_due',due,'first_due',((due+interval '23 months')::date+interval '1 month')::date);
@@ -162,6 +164,10 @@ begin
       assert saved.plan_terms=document->'plan_terms' and saved.payment_plan=document->'payment_plan','PDF and saved schedule differ';
       assert saved.policy_snapshot->>'selected_plan'=code,'Selected modality missing from policy snapshot';
       assert saved.negotiation_policy_id=policy.id,'Base policy identity changed';
+      if code='safra' then
+        assert saved.installments_count=0 and saved.monthly_interest_rate=0 and saved.grace_months=0,'Safra persisted monthly financing';
+        assert saved.down_payment_installments_count=1 and jsonb_array_length(saved.payment_plan)=5,'Safra must persist cash entry and up to four balloons';
+      end if;
       assert saved.financed_amount=case when code='investidor' then 277200 else 356400 end,'Persisted financed amount double-counted construction';
       assert saved.approval_status='pendente' and saved.requires_approval,'Broker bypassed approval';
       assert exists(select 1 from public.crm_unit_reservations r where r.proposal_id=request_id and r.status='ativa'),'Reservation missing';
@@ -191,6 +197,39 @@ begin
     end;
     assert not exists(select 1 from public.crm_proposals where id=request_id),'Test proposal remains';
     assert not exists(select 1 from public.crm_unit_reservations where proposal_id=request_id),'Test reservation remains';
+  end loop;
+  -- Safra with no entry normalizes a stale requested entry count on both write paths.
+  foreach code in array array['broker','admin'] loop
+    begin
+      perform set_config('request.jwt.claims',jsonb_build_object('sub',case when code='broker' then broker else administrator end,'role','authenticated')::text,true);
+      request_id:=gen_random_uuid();
+      terms:=jsonb_build_object('commercial_plan','safra','policy_id',policy.id,'sale_price',396000,
+        'down_payment',0,'down_count',6,'months',0,'monthly_rate',0,'amortization_method','price',
+        'balloon_total',396000,'balloon_count',4,'down_due',due,
+        'first_balloon_due',(due+interval '1 month')::date,'conditions','ROLLBACK ONLY: zero entry');
+      set local role authenticated;
+      if code='broker' then
+        perform public.submit_broker_proposal(lead_id,unit_row.id,terms,request_id);
+        select * into strict saved from public.crm_proposals where id=request_id;
+      else
+        insert into public.crm_proposals(id,organization_id,project_id,unit_id,crm_record_id,customer_name,status,
+          list_price,sale_price,down_payment,down_payment_installments_count,down_payment_first_due_date,
+          installments_count,monthly_interest_rate,indexer,grace_months,balloon_total,payment_plan,
+          conditions_text,negotiation_policy_id,created_by,amortization_method,commercial_plan,plan_terms)
+        values(request_id,org,policy.project_id,unit_row.id,lead_id,'ROLLBACK ONLY: zero entry','submetida',
+          unit_row.list_price,396000,0,6,due,0,0,'IPCA',0,396000,'[]'::jsonb,
+          'ROLLBACK ONLY',policy.id,administrator,'price','safra',terms)
+        returning * into saved;
+      end if;
+      reset role;
+      assert saved.down_payment_installments_count=1 and (saved.plan_terms->>'down_count')::integer=1,'Safra zero-entry count was not normalized in persistence';
+      assert saved.installments_count=0 and saved.monthly_interest_rate=0 and saved.grace_months=0,'Safra zero-entry financing fields changed';
+      assert saved.balloon_total=396000 and saved.financed_amount=396000 and jsonb_array_length(saved.payment_plan)=4,'Safra zero-entry balance was not preserved';
+      assert (saved.payment_plan->0->>'due_date')::date=(due+interval '1 month')::date,'Safra zero entry deferred the annual schedule';
+      assert saved.policy_snapshot->'selected_plan_configuration'->>'entry_payment'='cash','Safra snapshot does not describe cash entry';
+      raise exception 'Successful zero-entry regression; roll back fixtures' using errcode='ZP014';
+    exception when sqlstate 'ZP014' then null;
+    end;
   end loop;
   -- The administrative path uses the same server calculation and discards a
   -- forged client schedule/construction amount before storing the proposal.

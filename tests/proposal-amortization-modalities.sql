@@ -15,16 +15,24 @@ begin
     terms:=jsonb_build_object('commercial_plan',code,'sale_price',400000,'down_payment',40000,
       'down_count',1,'months',120,'monthly_rate',0.005,'balloon_total',0,'balloon_count',0,
       'down_due',due,'first_due',(due+interval '1 month')::date,'amortization_method','price');
-    if code='investidor' then
+    if code='safra' then
+      terms:=terms||jsonb_build_object('months',0,'monthly_rate',0,'balloon_total',360000,
+        'balloon_count',4,'first_balloon_due',(due+interval '12 months')::date);
+    elsif code='investidor' then
       terms:=terms||jsonb_build_object('construction_count',24,'construction_first_due',due,
         'first_due',((due+interval '23 months')::date+interval '1 month')::date);
     end if;
     result:=private.build_commercial_proposal_plan(policy,terms);
     assert result->>'commercial_plan'=code,'Price must remain available in every modality';
-    assert (result->>'monthly_rate')::numeric=0.005,'Price rate changed';
-    select (row->>'amount')::numeric into first_price from jsonb_array_elements(result->'payment_plan') row
-      where row->>'installment_type'='mensal' order by (row->>'installment_number')::integer limit 1;
-    assert first_price=round((case when code='investidor' then 280000 else 360000 end)*0.005/(1-power(1.005,-120)),2),'Price calculation changed';
+    if code='safra' then
+      assert (result->>'monthly_rate')::numeric=0 and (result->>'down_rate')::numeric=0,'Safra must remain interest-free';
+      assert jsonb_array_length(result->'payment_plan')=5 and not exists(select 1 from jsonb_array_elements(result->'payment_plan') row where row->>'installment_type'='mensal'),'Safra must not contain monthly payments';
+    else
+      assert (result->>'monthly_rate')::numeric=0.005,'Price rate changed';
+      select (row->>'amount')::numeric into first_price from jsonb_array_elements(result->'payment_plan') row
+        where row->>'installment_type'='mensal' order by (row->>'installment_number')::integer limit 1;
+      assert first_price=round((case when code='investidor' then 280000 else 360000 end)*0.005/(1-power(1.005,-120)),2),'Price calculation changed';
+    end if;
 
     if code='flex' then
       result:=private.build_commercial_proposal_plan(policy,terms||'{"amortization_method":"sacoc"}'::jsonb);

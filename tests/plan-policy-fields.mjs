@@ -42,4 +42,7 @@ React.useState=initial=>index++===1?[policy,()=>{}]:state(initial);
 try{html=renderToStaticMarkup(React.createElement(NegotiationView,{data:{projects:[{id:'project',name:'Projeto'}],crmRecords:[],organization:{id:'org'},session:{user:{id:'user'}}},sales:{policies:[policy],units:[]},reload:async()=>{}}));}finally{React.useState=state;}
 assert.match(html,/<input[^>]*name="min_down"[^>]*value="0"/);
 assert.ok(html.includes('Modalidades de proposta'));
+assert.ok(html.includes('até 4 balões anuais, sem juros e sem parcelas mensais'));
+assert.ok(html.includes('correção monetária pelo índice vigente permanece aplicável'));
+assert.ok(!html.includes('Flex e Safra seguem a entrada, os juros'));
 console.log('Policy plan fields: preservation, activation bounds, investment validation, absent configurations, and 0% entry render passed');

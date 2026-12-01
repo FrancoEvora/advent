@@ -5,7 +5,7 @@ import type { ErpData } from "../../types";
 import { buyerSnapshot } from "../buyer-profile";
 import type { SalesData } from "./types";
 import { proposalCompliance } from "./utils";
-import type { AmortizationMethod, PaymentRow } from "@/lib/broker-payment-plan";
+import { roundMoney, type AmortizationMethod, type PaymentRow } from "@/lib/broker-payment-plan";
 
 export type GeneralProposalTerms = {
   unitId: string; leadId: string; policyId: string; commercialPlan: ProposalPlanCode;
@@ -21,10 +21,17 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
   if (!unit) throw new Error("Selecione a unidade.");
   const basePolicy = sales.policies.find(row => row.id === terms.policyId && row.project_id === unit.project_id && row.active);
   const policy = getProposalPlanPolicy(basePolicy, commercialPlan);
-  if (!policy || !Number.isInteger(months) || months < 1 || months > policy.max_installments) {
+  const safra = commercialPlan === "safra";
+  if (!policy || !Number.isInteger(months) || (safra ? months !== 0 : months < 1 || months > policy.max_installments)) {
     throw new Error("Plano indisponível ou prazo fora da política comercial.");
   }
-  const maxBalloonCount = commercialPlan === "safra" ? Number(policy.parameters?.annual_balloon_max_count ?? 4) : maximumBalloons(policy, months);
+  if (commercialPlan !== "flex" && method !== "price") throw new Error("O sistema SACOC está disponível apenas no Plano Flex.");
+  if (safra && (roundMoney(balloons) !== roundMoney(price - down) || !Number.isInteger(balloonCount)
+    || (balloons > 0 ? balloonCount < 1 || balloonCount > 4 || !terms.firstBalloonDue : balloonCount !== 0)
+    || downCount !== 1 || plan.some(row => row.installment_type !== "entrada" && row.installment_type !== "balao"))) {
+    throw new Error("No Plano Safra, a entrada é à vista e todo o saldo deve ser pago em até 4 balões anuais, sem juros e sem parcelas mensais.");
+  }
+  const maxBalloonCount = safra ? 4 : maximumBalloons(policy, months);
   if (balloons > 0 && (!Number.isInteger(balloonCount) || balloonCount < 1 || balloonCount > maxBalloonCount)) {
     throw new Error("Quantidade de balões fora da política comercial.");
   }
@@ -33,7 +40,7 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
   const client = getSupabase();
   if (!client) throw new Error("Supabase indisponível.");
   const planTerms = {
-    first_due: terms.firstDue,
+    first_due: safra ? null : terms.firstDue,
     down_due: downFirstDue,
     balloon_count: balloonCount,
     ...(commercialPlan === "investidor" ? {

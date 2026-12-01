@@ -4,7 +4,7 @@ import type { CommercialPolicy, InterestTier } from "./commercial-policy.ts";
 export type ProposalPlanCode = "flex" | "safra" | "investidor";
 export const proposalPlans: ReadonlyArray<{ id: ProposalPlanCode; title: string; description: string }> = [
   { id: "flex", title: "Plano Flex", description: "Plano convencional, com entrada, parcelas mensais e balões opcionais." },
-  { id: "safra", title: "Plano Safra", description: "Parcelas e reforços alinhados aos meses de maior renda do cliente." },
+  { id: "safra", title: "Plano Safra", description: "Entrada à vista e saldo em até quatro balões anuais, sem juros e sem mensalidades." },
   { id: "investidor", title: "Plano Investidor/Construtor", description: "Pagamento em três etapas: entrada, obras e financiamento do saldo." },
 ];
 
@@ -63,7 +63,25 @@ export function getProposalPlanPolicy<T extends CommercialPolicy>(policy: T | un
   if (!policy) return undefined;
   const config = getProposalPlanConfig(policy, code);
   if (!config?.enabled) return undefined;
-  if (code === "flex" || code === "safra") return policy;
+  if (code === "flex") return policy;
+  if (code === "safra") return {
+    ...policy,
+    monthly_interest_rate: 0,
+    down_payment_interest_rate: 0,
+    max_down_payment_installments: 1,
+    allow_down_payment_installments: false,
+    max_installments: 0,
+    grace_months: 0,
+    balloon_frequency_months: 12,
+    balloon_limit_pct: 1,
+    parameters: {
+      ...policy.parameters,
+      interest_rate_tiers: [],
+      allowed_terms: [],
+      down_payment_options: [{ installments: 1, monthly_interest_rate: 0 }],
+      annual_balloon_max_count: 4,
+    },
+  };
   if (code !== "investidor" || !isInvestorConfig(config)) return undefined;
   const terms = [...config.allowed_terms].sort((a, b) => a - b);
   const tiers = config.interest_rate_tiers.map(tier => ({ ...tier })).sort((a, b) => a.max_installments - b.max_installments);
@@ -114,6 +132,11 @@ export function proposalPlanMinimumBalanceDate(downDue: string, downCount: numbe
   return calendarMonth(last, 1);
 }
 
+export function proposalPlanDefaultSafraDate(downDue: string, downCount: number, downFrequencyDays: number): string {
+  if (!isProposalPlanDate(downDue) || !isIntegerIn(downCount, 1, 36) || !isIntegerIn(downFrequencyDays, 1, 365)) return "";
+  return calendarMonth(entryDate(downDue, downCount - 1, downFrequencyDays), 12);
+}
+
 function validInput(input: BrokerPlanInput): boolean {
   return isNumberIn(input.salePrice, 0.01, 1e9) && isNumberIn(input.downPayment, 0, input.salePrice)
     && isNumberIn(input.balloonTotal, 0, input.salePrice) && isNumberIn(input.downRate, 0, 0.1)
@@ -128,26 +151,42 @@ function validInput(input: BrokerPlanInput): boolean {
 
 const validRows = (rows: PaymentRow[]) => rows.every(row => isProposalPlanDate(row.due_date) && isNumberIn(row.amount, 0, 1e12));
 
+function buildSafraPlan(input: ProposalPlanInput): PaymentRow[] {
+  if (!isNumberIn(input.salePrice, 0.01, 1e9) || !isNumberIn(input.downPayment, 0, input.salePrice)
+    || !isNumberIn(input.balloonTotal, 0, input.salePrice) || !isIntegerIn(input.downCount, 1, 36)
+    || !isIntegerIn(input.downFrequencyDays, 1, 365) || !isIntegerIn(input.balloonCount, 0, 4)
+    || !isProposalPlanDate(input.downDue) || input.months !== 0 || input.method !== "price"
+    || input.downRate !== 0 || input.monthlyRate !== 0 || input.graceMonths !== 0
+    || input.balloonFrequency !== 12) return [];
+
+  const price = roundMoney(input.salePrice);
+  const down = roundMoney(input.downPayment);
+  const balance = roundMoney(price - down);
+  const downCount = down > 0 ? input.downCount : 1;
+  if (down > 0 && downCount !== 1) return [];
+  if (roundMoney(input.balloonTotal) !== balance || (balance > 0 ? input.balloonCount < 1 : input.balloonCount !== 0)) return [];
+  if (balance > 0 && (!isProposalPlanDate(input.firstBalloonDue)
+    || input.firstBalloonDue < proposalPlanMinimumBalanceDate(input.downDue, downCount, input.downFrequencyDays))) return [];
+
+  // Safra has no monthly financing stage. firstDue belongs to the legacy input
+  // shape; only the first annual balloon determines the remaining payment dates.
+  const entryRows = buildBrokerPlan({ ...input, salePrice: down, downPayment: down, downCount,
+    firstDue: input.downDue, months: 0, balloonTotal: 0, balloonCount: 0 })
+    .map(row => ({ ...row, phase: "entrada" as const }));
+  const balloonRows: PaymentRow[] = Array.from({ length: input.balloonCount }, (_, i) => ({
+    installment_number: 0, installment_type: "balao", phase: "safra",
+    due_date: calendarMonth(input.firstBalloonDue!, i * 12),
+    amount: roundMoney(roundMoney(balance * (i + 1) / input.balloonCount) - roundMoney(balance * i / input.balloonCount)),
+  }));
+  const rows = [...entryRows, ...balloonRows].map((row, index) => ({ ...row, installment_number: index + 1 }));
+  return validRows(rows) && roundMoney(rows.reduce((total, row) => total + row.amount, 0)) === price ? rows : [];
+}
+
 export function buildProposalPlan(input: ProposalPlanInput): PaymentRow[] {
   // Deliberately keep legacy schedules, ordering and rounding byte-for-byte compatible.
   if (input.commercialPlan === "flex") return buildBrokerPlan(input);
+  if (input.commercialPlan === "safra") return buildSafraPlan(input);
   if (!validInput(input) || input.method !== "price") return [];
-
-  if (input.commercialPlan === "safra") {
-    if (roundMoney(input.downPayment + input.balloonTotal) > roundMoney(input.salePrice)
-      || input.firstDue < proposalPlanMinimumBalanceDate(input.downDue, input.downCount, input.downFrequencyDays)) return [];
-    const rows = buildBrokerPlan(input).map(row => ({ ...row, phase: row.installment_type === "entrada" ? "entrada" as const : row.installment_type === "balao" ? "safra" as const : "saldo" as const }));
-    if (input.balloonCount > 0) {
-      const firstMonthly = calendarMonth(input.firstDue, input.graceMonths);
-      const lastMonthly = calendarMonth(input.firstDue, input.months - 1 + input.graceMonths);
-      const firstBalloon = input.firstBalloonDue ?? calendarMonth(input.firstDue, input.balloonFrequency - 1 + input.graceMonths);
-      if (!isProposalPlanDate(firstBalloon) || firstBalloon < firstMonthly
-        || calendarMonth(firstBalloon, (input.balloonCount - 1) * input.balloonFrequency) > lastMonthly) return [];
-      let balloonIndex = 0;
-      for (const row of rows) if (row.installment_type === "balao") row.due_date = calendarMonth(firstBalloon, balloonIndex++ * input.balloonFrequency);
-    }
-    return validRows(rows) ? rows : [];
-  }
 
   if (input.commercialPlan !== "investidor") return [];
   const { constructionTotal, constructionCount, constructionFirstDue } = input;

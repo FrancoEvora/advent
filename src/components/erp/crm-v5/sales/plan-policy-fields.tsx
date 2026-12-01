@@ -91,7 +91,7 @@ export function ProposalPlanPolicyFields({ policy, disabled = false }: { policy:
         </label>;
       })}
     </div>
-    <p className="hint">Flex e Safra seguem a entrada, os juros e os limites da política comercial. No Safra, o corretor define o primeiro vencimento dos balões.</p>
+    <p className="hint">O Flex segue os juros e limites da política comercial. O Safra permite entrada à vista e saldo em até 4 balões anuais, sem juros e sem parcelas mensais. O corretor define o primeiro vencimento anual após a entrada. A correção monetária pelo índice vigente permanece aplicável.</p>
     {investor ? <details open><summary>Condições do Plano Investidor/Construtor</summary>
       <p>Entrada e obras sem juros. O percentual restante compõe o saldo financiado. Os balões integram o valor das obras.</p>
       <fieldset className="form-grid three" disabled={disabled || !enabled.investidor} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>

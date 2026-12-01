@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildBrokerPlan, roundMoney, type PaymentRow } from "../src/lib/broker-payment-plan.ts";
-import { policyEntryRate, policyMonthlyRate, type CommercialPolicy } from "../src/lib/commercial-policy.ts";
-import { buildProposalPlan, getProposalPlanConfig, getProposalPlanPolicy, isProposalPlanDate, proposalPlanLabel, proposalPlanMinimumBalanceDate, type ProposalPlanInput } from "../src/lib/proposal-plans.ts";
+import { interestTiers, policyEntryRate, policyMonthlyRate, type CommercialPolicy } from "../src/lib/commercial-policy.ts";
+import { buildProposalPlan, getProposalPlanConfig, getProposalPlanPolicy, isProposalPlanDate, proposalPlanLabel, proposalPlanMinimumBalanceDate, proposalPlanDefaultSafraDate, type ProposalPlanInput } from "../src/lib/proposal-plans.ts";
 
 const investorConfiguration = {
   enabled: true, down_payment_pct: 0.1, max_down_payment_installments: 6,
@@ -10,10 +10,10 @@ const investorConfiguration = {
   interest_rate_tiers: [{ max_installments: 120, monthly_interest_rate: 0.005 }, { max_installments: 180, monthly_interest_rate: 0.0075 }],
   construction_balloon_count: 4, construction_balloon_amount: 9600, construction_balloon_frequency_months: 6,
 };
-const policy: CommercialPolicy & { id: string; grace_months: number; indexer: string } = {
+const policy: CommercialPolicy & { id: string; grace_months: number; indexer: string; allow_down_payment_installments: boolean } = {
   id: "policy", indexer: "IPCA", monthly_interest_rate: 0.0033, max_installments: 180,
   min_down_payment_pct: 0, max_down_payment_installments: 6, down_payment_interest_rate: 0.0033,
-  balloon_limit_pct: 0.4, balloon_frequency_months: 12, grace_months: 3,
+  balloon_limit_pct: 0.4, balloon_frequency_months: 12, grace_months: 3, allow_down_payment_installments: true,
   parameters: { proposal_plans: { flex: { enabled: true }, safra: { enabled: true }, investidor: investorConfiguration }, down_payment_options: [{ installments: 3, monthly_interest_rate: 0 }, { installments: 6, monthly_interest_rate: 0.0033 }] },
 };
 const investor: ProposalPlanInput = {
@@ -22,6 +22,12 @@ const investor: ProposalPlanInput = {
   method: "price", firstDue: "2029-01-31", graceMonths: 0,
   constructionTotal: 79200, constructionCount: 24, constructionFirstDue: "2027-01-31",
   balloonTotal: 0, balloonCount: 0, balloonFrequency: 6,
+};
+const safra: ProposalPlanInput = {
+  commercialPlan: "safra", salePrice: 396000, downPayment: 39600, downCount: 1,
+  downDue: "2027-01-31", downRate: 0, downFrequencyDays: 30, months: 0, monthlyRate: 0,
+  method: "price", firstDue: "", graceMonths: 0,
+  balloonTotal: 356400, balloonCount: 4, balloonFrequency: 12, firstBalloonDue: "2028-01-31",
 };
 const sum = (rows: PaymentRow[]) => roundMoney(rows.reduce((amount, row) => amount + row.amount, 0));
 
@@ -50,7 +56,29 @@ test("effective Investor policy comes from configuration and leaves the base pol
   assert.equal(policyMonthlyRate(effective, 180), 0.0075);
   assert.deepEqual(effective.parameters?.allowed_terms, [120, 180]);
   assert.equal(JSON.stringify(policy), before);
-  assert.equal(getProposalPlanPolicy(policy, "safra"), policy);
+});
+
+test("effective Safra policy requires a single entry and removes all inherited interest and monthly financing", () => {
+  const before = JSON.stringify(policy);
+  const effective = getProposalPlanPolicy(policy, "safra")!;
+  assert.equal(effective.id, policy.id);
+  assert.equal(effective.indexer, "IPCA");
+  assert.equal(effective.min_down_payment_pct, policy.min_down_payment_pct);
+  assert.equal(effective.max_down_payment_installments, 1);
+  assert.equal(effective.allow_down_payment_installments, false);
+  assert.deepEqual(effective.parameters?.down_payment_options, [{ installments: 1, monthly_interest_rate: 0 }]);
+  assert.equal(effective.down_payment_interest_rate, 0);
+  assert.equal(effective.monthly_interest_rate, 0);
+  assert.equal(effective.max_installments, 0);
+  assert.equal(effective.grace_months, 0);
+  assert.equal(effective.balloon_frequency_months, 12);
+  assert.equal(effective.balloon_limit_pct, 1);
+  assert.equal(effective.parameters?.annual_balloon_max_count, 4);
+  assert.deepEqual(interestTiers(effective), []);
+  assert.deepEqual(effective.parameters?.allowed_terms, []);
+  for (let count = 1; count <= effective.max_down_payment_installments; count++) assert.equal(policyEntryRate(effective, count), 0);
+  assert.equal(policyMonthlyRate(effective, 0), 0);
+  assert.equal(JSON.stringify(policy), before);
 });
 
 test("Flex delegates exactly, including existing dates, gradient and rounding", () => {
@@ -109,22 +137,75 @@ test("balance starts after both entry and works even when these phases overlap",
   assert.ok(buildProposalPlan({ ...investor, constructionCount: 3, firstDue: "2027-07-30" }).length > 0);
 });
 
-test("Safra custom annual dates stay within the financed term and preserve amounts", () => {
-  const input: ProposalPlanInput = { ...investor, commercialPlan: "safra", firstDue: "2027-07-31", months: 24, downRate: 0.0033, monthlyRate: 0.0033, balloonTotal: 79200, balloonCount: 2, balloonFrequency: 12, firstBalloonDue: "2027-10-31" };
-  const rows = buildProposalPlan(input);
-  assert.deepEqual(rows.filter(row => row.installment_type === "balao").map(row => row.due_date), ["2027-10-31", "2028-10-31"]);
-  assert.ok(rows.filter(row => row.installment_type === "balao").every(row => row.phase === "safra"));
-  assert.deepEqual(rows.map(row => row.amount), buildBrokerPlan(input).map(row => row.amount));
-  assert.deepEqual(buildProposalPlan({ ...input, method: "sacoc" }), [], "Safra must only accept Price");
-  assert.deepEqual(buildProposalPlan({ ...input, firstBalloonDue: "2027-07-30" }), []);
-  assert.deepEqual(buildProposalPlan({ ...input, firstBalloonDue: "2028-07-31" }), []);
-  assert.equal(sum(rows.filter(row => row.installment_type === "balao")), 79200);
+test("Safra consists only of entry and up to four annual balloons without interest", () => {
+  for (const count of [1, 2, 3, 4]) {
+    const rows = buildProposalPlan({ ...safra, balloonCount: count });
+    const entry = rows.filter(row => row.installment_type === "entrada");
+    const balloons = rows.filter(row => row.installment_type === "balao");
+    assert.equal(rows.length, 1 + count);
+    assert.ok(rows.length <= 5);
+    assert.equal(sum(entry), 39600);
+    assert.equal(sum(balloons), 356400);
+    assert.equal(sum(rows), 396000);
+    assert.ok(entry.every(row => row.phase === "entrada" && row.amount === 39600));
+    assert.ok(balloons.every(row => row.phase === "safra" && row.amount === 356400 / count));
+    assert.equal(rows.filter(row => row.installment_type === "mensal" || row.installment_type === "reforco").length, 0);
+    assert.deepEqual(balloons.map(row => row.due_date), ["2028-01-31", "2029-01-31", "2030-01-31", "2031-01-31"].slice(0, count));
+    assert.deepEqual(rows.map(row => row.installment_number), Array.from({ length: rows.length }, (_, i) => i + 1));
+  }
 });
 
-test("Safra dates use real first and last monthly payment after any inherited grace", () => {
-  const input: ProposalPlanInput = { ...investor, commercialPlan: "safra", firstDue: "2027-07-31", months: 24, graceMonths: 2, balloonTotal: 79200, balloonCount: 2, balloonFrequency: 12, firstBalloonDue: "2027-09-30" };
-  assert.ok(buildProposalPlan(input).length > 0);
-  assert.deepEqual(buildProposalPlan({ ...input, firstBalloonDue: "2027-08-31" }), []);
+test("Safra rounded entry and annual balances preserve the sale price to the cent", () => {
+  for (const count of [1, 2, 3, 4]) {
+    const rows = buildProposalPlan({ ...safra, salePrice: 396000.03, downPayment: 39600.01, balloonTotal: 356400.02, balloonCount: count });
+    assert.equal(sum(rows), 396000.03);
+    assert.equal(sum(rows.filter(row => row.installment_type === "entrada")), 39600.01);
+    assert.equal(sum(rows.filter(row => row.installment_type === "balao")), 356400.02);
+    assert.ok(rows.every(row => row.amount >= 0 && roundMoney(row.amount) === row.amount));
+  }
+});
+
+test("Safra first balloon respects the last entry, with no invented maximum first date", () => {
+  assert.equal(proposalPlanMinimumBalanceDate(safra.downDue, safra.downCount, safra.downFrequencyDays), "2027-02-28");
+  assert.equal(proposalPlanDefaultSafraDate(safra.downDue, safra.downCount, safra.downFrequencyDays), "2028-01-31");
+  assert.equal(proposalPlanDefaultSafraDate("2027-01-31", 2, 30), "2028-02-28");
+  assert.equal(proposalPlanDefaultSafraDate("2027-01-31", 2, 15), "2028-02-15");
+  assert.equal(proposalPlanDefaultSafraDate("2027-02-30", 1, 30), "");
+  assert.deepEqual(buildProposalPlan({ ...safra, firstBalloonDue: "2027-02-27" }), []);
+  assert.ok(buildProposalPlan({ ...safra, firstBalloonDue: "2027-02-28" }).length > 0);
+  const distant = buildProposalPlan({ ...safra, firstBalloonDue: "2067-11-30", firstDue: "2027-07-30" });
+  assert.equal(distant.at(-1)?.due_date, "2070-11-30");
+  assert.equal(sum(distant), 396000);
+});
+
+test("Safra annual dates stay anchored through leap years and ignore the unused monthly date", () => {
+  const rows = buildProposalPlan({ ...safra, firstBalloonDue: "2028-02-29", firstDue: "1999-01-01" });
+  assert.deepEqual(rows.filter(row => row.installment_type === "balao").map(row => row.due_date), ["2028-02-29", "2029-02-28", "2030-02-28", "2031-02-28"]);
+  assert.deepEqual(buildProposalPlan({ ...safra, firstDue: "" }), buildProposalPlan({ ...safra, firstDue: "2040-01-01" }));
+});
+
+test("zero entry normalizes its date reference to one installment, and full entry has no balloons", () => {
+  const zeroEntry = { ...safra, downPayment: 0, downCount: 6, balloonTotal: 396000, firstBalloonDue: "2027-02-28" };
+  const rows = buildProposalPlan(zeroEntry);
+  assert.deepEqual(rows, buildProposalPlan({ ...zeroEntry, downCount: 1 }));
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every(row => row.installment_type === "balao"));
+  assert.equal(sum(rows), 396000);
+  const fullEntry = buildProposalPlan({ ...safra, downPayment: 396000, balloonTotal: 0, balloonCount: 0, firstBalloonDue: undefined });
+  assert.equal(fullEntry.length, 1);
+  assert.ok(fullEntry.every(row => row.installment_type === "entrada"));
+  assert.equal(sum(fullEntry), 396000);
+});
+
+test("Safra rejects monthly payments, interest, SACOC and incomplete or overlong balloon schedules", () => {
+  for (const patch of [
+    { months: 1 }, { months: 120 }, { monthlyRate: 0.0033 }, { downRate: 0.0033 },
+    { graceMonths: 1 }, { method: "sacoc" as const }, { balloonCount: 5 }, { balloonCount: 0 },
+    { balloonCount: NaN }, { balloonFrequency: 6 }, { balloonTotal: 356399.99 }, { balloonTotal: 356400.01 },
+    { firstBalloonDue: undefined }, { firstBalloonDue: "2027-02-29" }, { downCount: 0 }, { downCount: 2 }, { downCount: 6 },
+    { downCount: 1e9 }, { salePrice: Infinity }, { downPayment: NaN },
+    { downPayment: 396000, balloonTotal: 0, balloonCount: 1 },
+  ]) assert.deepEqual(buildProposalPlan({ ...safra, ...patch }), [], JSON.stringify(patch));
 });
 
 test("invalid intermediate inputs never produce misleading Investor schedules", () => {

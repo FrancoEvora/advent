@@ -1,7 +1,7 @@
 import { methodLabels, type AmortizationMethod, type PaymentRow } from "./broker-payment-plan";
 import { proposalCorrectionDescription } from "./proposal-correction";
 import { proposalPlanLabel, type ProposalPlanCode } from "./proposal-plans";
-import { proposalInstallmentLabel } from "./proposal-payment-label";
+import { isAnnualSafraProposal, proposalInstallmentLabel } from "./proposal-payment-label";
 
 export type BrokerProposalDocument = {
   customer_name: string; project_name: string; unit_code: string; area: number;
@@ -57,23 +57,30 @@ export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Prom
   line(`Modalidade: ${proposalPlanLabel(doc.commercial_plan)}`, true);
   line(`Valor do imóvel: ${money.format(doc.sale_price)}`, true, 12);
   const investor = doc.commercial_plan === "investidor";
+  const annualSafra = isAnnualSafraProposal(doc);
+  const entryRows = doc.payment_plan.filter(row => row.installment_type === "entrada");
+  const annualBalloons = doc.payment_plan.filter(row => row.installment_type === "balao");
   const construction = doc.payment_plan.filter(row => row.installment_type === "reforco");
   const constructionTotal = investor ? Number(doc.plan_terms?.construction_total ?? construction.reduce((sum, row) => sum + row.amount, 0) + doc.balloon_total) : 0;
-  line(`Entrada: ${money.format(doc.down_payment)}`);
+  line(`${annualSafra && entryRows.length === 1 ? "Entrada à vista" : "Entrada"}: ${money.format(doc.down_payment)}`);
   if (investor) {
     line(`Durante as obras: ${money.format(constructionTotal)} sem juros, incluindo ${money.format(doc.balloon_total)} em balões.`, true);
     if (construction.length) line(`${construction.length} parcelas de obras: primeira ${money.format(construction[0].amount)}; última ${money.format(construction.at(-1)!.amount)}.`);
     line(`Saldo a financiar após as obras: ${money.format(doc.sale_price - doc.down_payment - constructionTotal)}`, true);
+  } else if (annualSafra) {
+    line(annualBalloons.length ? `Saldo em ${annualBalloons.length} ${annualBalloons.length === 1 ? "balão anual" : "balões anuais"}: ${money.format(doc.balloon_total)}, sem juros.` : "Pagamento integral na entrada, sem juros.", true);
   } else {
     line(`Balões nominais${doc.commercial_plan === "safra" ? " de safra" : ""}: ${money.format(doc.balloon_total)}`);
   }
-  line(`Sistema: ${methodLabels[doc.amortization_method]}`, true);
-  line(`Taxa de juros mensal: ${(doc.monthly_interest_rate * 100).toLocaleString("pt-BR", { maximumFractionDigits: 5 })}%`);
+  if (!annualSafra) {
+    line(`Sistema: ${methodLabels[doc.amortization_method]}`, true);
+    line(`Taxa de juros mensal: ${(doc.monthly_interest_rate * 100).toLocaleString("pt-BR", { maximumFractionDigits: 5 })}%`);
+  }
   line(`Índice de correção monetária: ${proposalCorrectionDescription(doc.indexer)}`, true);
   const monthly = doc.payment_plan.filter(row => row.installment_type === "mensal");
   if (monthly.length) line(`${monthly.length} mensais${investor ? " do saldo" : ""}: primeira ${money.format(monthly[0].amount)}; última ${money.format(monthly.at(-1)!.amount)}.`);
-  line(doc.amortization_method === "sacoc" ? "Gradiente: parcela k = (saldo da série mensal / número de parcelas) × (1 + taxa mensal)^k, com k iniciando em 1." : "Price: prestações mensais constantes, calculadas pela equivalência financeira à taxa mensal informada.");
-  line(investor ? "Entrada e obras sem juros. Os balões integram o total das obras e não aumentam o saldo financiado. Confira no cronograma os vencimentos e a eventual coincidência entre entrada e obras. Correções futuras pelo indexador não estão projetadas." : "A entrada segue sua própria taxa e frequência. Balões são nominais. Correções futuras pelo indexador não estão projetadas. A carência apenas posterga datas, sem juros adicionais de carência.");
+  if (!annualSafra) line(doc.amortization_method === "sacoc" ? "Gradiente: parcela k = (saldo da série mensal / número de parcelas) × (1 + taxa mensal)^k, com k iniciando em 1." : "Price: prestações mensais constantes, calculadas pela equivalência financeira à taxa mensal informada.");
+  line(annualSafra ? `Plano Safra: ${annualBalloons.length ? `entrada${entryRows.length <= 1 ? " à vista" : " conforme o cronograma"} e saldo em balões anuais` : "pagamento integral na entrada"}, sem juros${entryRows.length <= 1 ? " e sem parcelas mensais" : ""}. Os valores são nominais; a correção monetária pelo índice informado permanece aplicável e sua variação futura não está projetada.` : investor ? "Entrada e obras sem juros. Os balões integram o total das obras e não aumentam o saldo financiado. Confira no cronograma os vencimentos e a eventual coincidência entre entrada e obras. Correções futuras pelo indexador não estão projetadas." : "A entrada segue sua própria taxa e frequência. Balões são nominais. Correções futuras pelo indexador não estão projetadas. A carência apenas posterga datas, sem juros adicionais de carência.");
   line("Somente conferência. Não constitui aceite, contrato ou confirmação de reserva. A contratação depende da aprovação da Diretoria, da disponibilidade do lote e da formalização das condições.", true);
   if (doc.conditions_text) { y -= 6; line("Condições solicitadas", true); line(doc.conditions_text); }
   y -= 8; line(`Total nominal do cronograma: ${money.format(doc.payment_plan.reduce((sum, row) => sum + Number(row.amount), 0))}`, true);

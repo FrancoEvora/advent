@@ -32,6 +32,7 @@
 .proposalSection input[readonly]{background:#f1f5ed;color:#52685a}
 .proposalSection>p,.proposalSummary dl>div{font-size:14px}
 .proposalSection .methodOptions input,.proposalSection .balloonToggle input{min-height:0}
-.proposalSummary dd{white-space:normal;overflow-wrap:anywhere}
+.proposalSummary dt{min-width:0}
+.proposalSummary dd{white-space:nowrap;overflow-wrap:normal;flex-shrink:0}
 .proposalEmbedded{max-height:none;overflow:visible}
 @media(max-width:760px){.planOptions{grid-template-columns:1fr}.planOptions>label{padding:16px}.planOptions span{gap:6px}.planOptions em{margin-top:2px}.planSelection{margin-top:22px}}

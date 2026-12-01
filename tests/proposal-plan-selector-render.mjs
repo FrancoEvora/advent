@@ -125,32 +125,53 @@ console.log("Plan handlers preserve buyer, lot, proposed price and notes; Invest
 view.plan("safra");
 assert.ok(!view.html().includes('value="sacoc"'), "Safra must not offer SACOC");
 assert.equal(view.document().amortization_method, "price", "Switching from Flex SACOC to Safra must reset to Price");
-view.change("Parcelas mensais", "input", 6);
-const seasonalDate = view.field("Primeiro vencimento da safra", "input");
-view.change("Primeiro vencimento da safra", "input", seasonalDate.props.min);
-assert.equal(view.field("Quantidade de balões", "select").props.value, 1);
-assert.equal(view.document().payment_plan.filter(row => row.installment_type === "balao").length, 1);
-assert.equal(view.document().payment_plan.find(row => row.installment_type === "balao").due_date, seasonalDate.props.min);
-view.toggle();
+assert.ok(!view.html().includes('aria-label="Sistema de amortização"'));
+assert.ok(!view.html().includes("Parcelas mensais"));
+assert.ok(!view.html().includes("Parcelas da entrada"));
+assert.deepEqual([...walk(view.field("Quantidade de balões", "select").props.children)].map(node => node.props.value), [1, 2, 3, 4]);
+assert.equal(view.field("Quantidade de balões", "select").props.value, 4);
+assert.equal(view.document().monthly_interest_rate, 0);
+assert.equal(view.document().balloon_total, 495000);
+assert.equal(view.document().plan_terms.first_due, null);
+assert.equal(view.document().payment_plan.length, 4, "Zero entry must generate only four annual payments");
+assert.ok(view.document().payment_plan.every(row => row.installment_type === "balao"));
+view.change("Entrada (%)", "input", 10);
+assert.equal(view.document().payment_plan.length, 5);
+assert.equal(view.document().payment_plan.filter(row => row.installment_type === "entrada").length, 1);
+view.change("Quantidade de balões", "select", 3);
+view.price(400000.01);
+assert.equal(view.document().down_payment, 40000);
+assert.equal(view.document().balloon_total, 360000.01);
+assert.equal(view.document().payment_plan.filter(row => row.installment_type === "balao").length, 3);
+assert.equal(Number(view.document().payment_plan.reduce((total, row) => total + row.amount, 0).toFixed(2)), 400000.01);
+assert.ok(view.document().payment_plan.every(row => row.installment_type !== "mensal"));
+view.change("Entrada (%)", "input", 100);
+assert.equal(view.field("Quantidade de balões", "select").props.disabled, true);
 assert.equal(view.field("Primeiro vencimento da safra", "input").props.disabled, true);
 assert.equal(view.document().balloon_total, 0);
-assert.equal(view.document().payment_plan.filter(row => row.installment_type === "balao").length, 0);
-console.log("Safra accepts an early seasonal payment inside a short term and can disable seasonal payments");
+assert.equal(view.document().payment_plan.length, 1);
+console.log("Safra offers only entry at sight and up to four annual payments, covering the entire price without interest or monthly installments");
 
 const graceFixture = fixture();
 graceFixture.commerce.policies[0].grace_months = 1;
 const graceView = harness(graceFixture);
 graceView.plan("safra");
 const year = Math.max(2031, new Date().getUTCFullYear() + 2);
-graceView.change("Primeiro vencimento da entrada", "input", `${year - 1}-12-31`);
-graceView.change("Primeiro vencimento mensal", "input", `${year}-01-31`);
-graceView.change("Parcelas mensais", "input", 2);
-assert.equal(graceView.field("Primeiro vencimento da safra", "input").props.max, `${year}-03-31`, "Safra limit keeps the original day across grace and month-end clamping");
-graceView.change("Primeiro vencimento da safra", "input", `${year}-03-31`);
-assert.equal(graceView.document().payment_plan.find(row => row.installment_type === "balao").due_date, `${year}-03-31`);
+graceView.change("Entrada (%)", "input", 10);
+graceView.change("Primeiro vencimento da entrada", "input", `${year}-03-31`);
+assert.equal(graceView.field("Primeiro vencimento da safra", "input").props.min, `${year}-04-30`);
+assert.equal(graceView.field("Primeiro vencimento da safra", "input").props.value, `${year + 1}-03-31`, "Annual default preserves the entry day without monthly clamping");
+graceView.change("Primeiro vencimento da safra", "input", `${year}-06-30`);
+assert.deepEqual(graceView.document().payment_plan.filter(row => row.installment_type === "balao").map(row => row.due_date), [0, 1, 2, 3].map(offset => `${year + offset}-06-30`));
+graceView.change("Primeiro vencimento da safra", "input", `${year}-04-29`);
+assert.throws(() => graceView.document(), /Revise/);
+assert.equal(graceView.find(node => node.type === "button" && node.props.className === "primary").props.disabled, true);
+graceView.change("Primeiro vencimento da safra", "input", `${year}-04-30`);
+assert.equal(graceView.document().payment_plan.length, 5);
+graceView.plan("flex");
 assert.doesNotThrow(() => graceView.change("Parcelas mensais", "input", 999999999), "Intermediate out-of-range term must not crash the simulator");
 assert.equal(graceView.find(node => node.type === "button" && node.props.className === "primary").props.disabled, true);
-console.log("Safra grace and month-end boundaries agree with the engine; invalid numeric input remains editable");
+console.log("Safra ignores monthly grace, preserves annual dates and blocks premature balloons; Flex input handling remains intact");
 
 const legacyFixture = fixture();
 delete legacyFixture.commerce.policies[0].parameters.proposal_plans;
@@ -178,6 +199,19 @@ try {
   assert.match(html, /Durante as obras<\/small><strong>R\$ 79\.200,00/);
   console.log("Saved Investor customer view separates works from the post-construction financed balance");
 
+  const annualSnapshot = { ...snapshot, proposal: { ...snapshot.proposal,
+    commercial_plan: "safra", plan_terms: { balloon_count: 4, first_due: null },
+    installments_count: 0, monthly_interest_rate: 0, balloon_total: 356400, financed_amount: 356400,
+  }, installments: [
+    { number: 1, type: "entrada", due_date: "2031-03-31", amount: 39600 },
+    ...[0, 1, 2, 3].map(offset => ({ number: offset + 2, type: "balao", due_date: `${2032 + offset}-03-31`, amount: 89100 })),
+  ] };
+  publicStateIndex = 0;
+  React.useState = initial => originalState(publicStateIndex++ === 0 ? annualSnapshot : initial);
+  const annualHtml = renderToStaticMarkup(React.createElement(PublicProposal));
+  for (const label of ["Plano Safra", "4 balões anuais", "Saldo em balões", "Sem juros", "sem parcelas mensais", "IPCA"]) assert.ok(annualHtml.includes(label), label);
+  for (const label of ["0 meses", "Juros mensais", "Sistema: Price"]) assert.ok(!annualHtml.includes(label), label);
+
   const PublicContract = require("../src/app/contrato/[token]/page.tsx").default;
   const contractSnapshot = { ...snapshot, contract: { number: "TEST-CONTRACT" },
     template: { title: "Texto contratual original", body: "Corpo original preservado.", clauses: [{ title: "Cláusula original", text: "Conteúdo original preservado." }] },
@@ -190,6 +224,14 @@ try {
   React.useState = initial => originalState(publicStateIndex++ === 0 ? contractSnapshot : initial);
   const contractHtml = renderToStaticMarkup(React.createElement(PublicContract));
   for (const label of ["Plano Investidor/Construtor", "Obras", "Saldo mensal", "Balão de obras", "Prazo do saldo", "Atualização do saldo", "Corpo original preservado.", "Conteúdo original preservado."]) assert.ok(contractHtml.includes(label), label);
+  const annualContract = { ...contractSnapshot, proposal: annualSnapshot.proposal, installments: annualSnapshot.installments };
+  publicStateIndex = 0;
+  React.useState = initial => originalState(publicStateIndex++ === 0 ? annualContract : initial);
+  const annualContractHtml = renderToStaticMarkup(React.createElement(PublicContract));
+  for (const label of ["Plano Safra", "4 balões anuais", "Sem juros", "Correção monetária", "Corpo original preservado."]) assert.ok(annualContractHtml.includes(label), label);
+  assert.ok(!annualContractHtml.includes("Prazo mensal"));
+  assert.ok(!annualContractHtml.includes("0 meses"));
+  console.log("Saved Safra proposals and contracts show annual balloons, zero interest and monetary correction without a monthly financing stage");
   const legacyContractSnapshot = structuredClone(contractSnapshot);
   delete legacyContractSnapshot.proposal.commercial_plan;
   delete legacyContractSnapshot.proposal.plan_terms;

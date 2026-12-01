@@ -4,7 +4,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { getSupabase } from "@/lib/supabase";
 import { CurrencyInput } from "../crm-v5/sales/currency-input";
 import { calendarMonth, nextMonthlyDate, methodLabels, roundMoney, type AmortizationMethod } from "@/lib/broker-payment-plan";
-import { buildProposalPlan, getProposalPlanConfig, getProposalPlanPolicy, proposalPlanLabel, proposalPlanMinimumBalanceDate, proposalPlans, type ProposalPlanCode } from "@/lib/proposal-plans";
+import { buildProposalPlan, getProposalPlanConfig, getProposalPlanPolicy, proposalPlanDefaultSafraDate, proposalPlanLabel, proposalPlanMinimumBalanceDate, proposalPlans, type ProposalPlanCode } from "@/lib/proposal-plans";
 import { interestTiers, maximumBalloons, percentLabel, policyEntryRate, policyMonthlyRate } from "@/lib/commercial-policy";
 import type { BrokerProposalDocument } from "@/lib/broker-proposal-pdf";
 import { proposalCorrectionDescription } from "@/lib/proposal-correction";
@@ -36,7 +36,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const [unitId, setUnitId] = useState(initialUnitId || "");
   const [price, setPrice] = useState(Number(initial?.list_price || 0));
   const [downPercent, setDownPercent] = useState(Number(initialPolicy?.min_down_payment_pct ?? 0.1) * 100);
-  const [downCount, setDownCount] = useState(1);
+  const [requestedDownCount, setDownCount] = useState(1);
   const [months, setMonths] = useState(initialPolicy?.max_installments || 120);
   const [withBalloons, setWithBalloons] = useState(false);
   const [balloonPercent, setBalloonPercent] = useState(Number(initialPolicy?.balloon_limit_pct ?? 0.4) * 100);
@@ -64,6 +64,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const generalUnit = sales?.units.find(row => row.id === unitId);
   const generalPolicy = getProposalPlanPolicy(sales?.policies.find(row => row.id === basePolicy?.id), commercialPlan);
   const down = roundMoney(price * downPercent / 100);
+  const downCount = seasonal ? 1 : requestedDownCount;
   const monthlyRate = policyMonthlyRate(policy, months);
   const downRate = policyEntryRate(policy, downCount);
   const downFrequency = policy?.down_payment_frequency_days || 30;
@@ -73,15 +74,13 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const constructionFirstDue = constructionDueOverride ?? (downCount > 1 ? downDue : calendarMonth(downDue, 1));
   const suggestedFirstDue = investor ? proposalPlanMinimumBalanceDate(downDue, downCount, downFrequency, constructionFirstDue, constructionCount) : nextMonthlyDate(downDue, downCount, downFrequency);
   const firstDue = firstDueOverride ?? suggestedFirstDue;
-  const firstMonthlyDue = calendarMonth(firstDue, policy?.grace_months || 0);
-  const lastMonthlyDue = Number.isInteger(months) && months >= 1 && months <= 360 ? calendarMonth(firstDue, months - 1 + (policy?.grace_months || 0)) : "";
-  const firstBalloonDue = balloonDueOverride ?? calendarMonth(firstDue, (policy?.balloon_frequency_months || 12) - 1 + (policy?.grace_months || 0));
-  const seasonalCapacity = Array.from({ length: Math.min(30, Number(policy?.parameters?.annual_balloon_max_count ?? 4)) }, (_, i) => calendarMonth(firstBalloonDue, i * (policy?.balloon_frequency_months || 12))).filter(date => date >= firstMonthlyDue && date <= lastMonthlyDue).length;
+  const firstBalloonDue = balloonDueOverride ?? (seasonal ? proposalPlanDefaultSafraDate(downDue, downCount, downFrequency) : calendarMonth(firstDue, (policy?.balloon_frequency_months || 12) - 1 + (policy?.grace_months || 0)));
+  const seasonalBalance = seasonal ? roundMoney(Math.max(0, price - down)) : 0;
   const investorBalloonCount = Number(configuration?.construction_balloon_count || 0);
   const investorBalloonAmount = Number(configuration?.construction_balloon_amount || 0);
-  const maxBalloonCount = investor ? (constructionCount === maxConstructionCount && constructionTotal >= investorBalloonCount * investorBalloonAmount ? investorBalloonCount : 0) : seasonal ? seasonalCapacity : maximumBalloons(policy, months);
-  const balloonCount = withBalloons ? (investor ? maxBalloonCount : Math.min(requestedBalloonCount, maxBalloonCount)) : 0;
-  const balloons = withBalloons ? (investor ? roundMoney(investorBalloonCount * investorBalloonAmount) : roundMoney(price * balloonPercent / 100)) : 0;
+  const maxBalloonCount = investor ? (constructionCount === maxConstructionCount && constructionTotal >= investorBalloonCount * investorBalloonAmount ? investorBalloonCount : 0) : seasonal ? 4 : maximumBalloons(policy, months);
+  const balloonCount = seasonal ? (seasonalBalance > 0 ? Math.min(requestedBalloonCount, 4) : 0) : withBalloons ? (investor ? maxBalloonCount : Math.min(requestedBalloonCount, maxBalloonCount)) : 0;
+  const balloons = seasonal ? seasonalBalance : withBalloons ? (investor ? roundMoney(investorBalloonCount * investorBalloonAmount) : roundMoney(price * balloonPercent / 100)) : 0;
   const principal = roundMoney(price - down - (investor ? constructionTotal : balloons));
   const plan = buildProposalPlan({ commercialPlan, salePrice: price, downPayment: down, downCount, downDue, downRate, downFrequencyDays: downFrequency, months, monthlyRate, method, firstDue, graceMonths: policy?.grace_months || 0, balloonTotal: balloons, balloonCount, balloonFrequency: policy?.balloon_frequency_months || 12, constructionTotal, constructionCount, constructionFirstDue, firstBalloonDue: seasonal ? firstBalloonDue : undefined });
   const monthlyRows = plan.filter(row => row.installment_type === "mensal");
@@ -93,10 +92,10 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const minDownPercent = Number(policy?.min_down_payment_pct ?? 0.1) * 100;
   const maxBalloonPercent = Number(policy?.balloon_limit_pct ?? 0.4) * 100;
   const allowedTerms = configuration?.allowed_terms || [];
-  const validTerm = Number.isInteger(months) && months >= 1 && months <= (policy?.max_installments || 0) && (!investor || allowedTerms.includes(months));
-  const validAmounts = price > 0 && principal >= 0 && downPercent >= minDownPercent && downPercent <= 100 && (!investor || (Math.abs(downPercent - minDownPercent) < 0.00001 && constructionCount >= 1 && constructionCount <= maxConstructionCount)) && (!withBalloons || (balloonCount > 0 && (investor ? balloons <= constructionTotal : balloonPercent > 0 && balloonPercent <= maxBalloonPercent)));
-  const validSchedule = plan.length > 0 && downDue >= today() && firstDue >= suggestedFirstDue && (!investor || constructionFirstDue >= downDue) && (!seasonal || !withBalloons || firstBalloonDue >= firstMonthlyDue);
-  const planTerms = { first_due: firstDue, down_due: downDue, balloon_count: balloonCount, ...(investor ? { construction_total: constructionTotal, construction_count: constructionCount, construction_first_due: constructionFirstDue } : {}), ...(seasonal && withBalloons ? { first_balloon_due: firstBalloonDue } : {}) };
+  const validTerm = seasonal ? months === 0 : Number.isInteger(months) && months >= 1 && months <= (policy?.max_installments || 0) && (!investor || allowedTerms.includes(months));
+  const validAmounts = price > 0 && principal >= 0 && downPercent >= minDownPercent && downPercent <= 100 && (!investor || (Math.abs(downPercent - minDownPercent) < 0.00001 && constructionCount >= 1 && constructionCount <= maxConstructionCount)) && (seasonal ? (balloons === 0 ? balloonCount === 0 : balloonCount >= 1 && balloonCount <= 4) : !withBalloons || (balloonCount > 0 && (investor ? balloons <= constructionTotal : balloonPercent > 0 && balloonPercent <= maxBalloonPercent)));
+  const validSchedule = plan.length > 0 && downDue >= today() && (seasonal ? balloons === 0 || firstBalloonDue >= suggestedFirstDue : firstDue >= suggestedFirstDue && (!investor || constructionFirstDue >= downDue));
+  const planTerms = { first_due: seasonal ? null : firstDue, down_due: downDue, balloon_count: balloonCount, ...(investor ? { construction_total: constructionTotal, construction_count: constructionCount, construction_first_due: constructionFirstDue } : {}), ...(seasonal && balloons > 0 ? { first_balloon_due: firstBalloonDue } : {}) };
 
   const compliance = generalUnit ? proposalCompliance(generalUnit, generalPolicy, { salePrice: price, downPayment: down, downPaymentInstallments: downCount, installments: months, balloonTotal: balloons }) : { requiresApproval: false, reasons: [] };
 
@@ -105,10 +104,10 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
     const config = getProposalPlanConfig(selectedPolicy, code);
     setDownPercent(Number(effective?.min_down_payment_pct ?? 0.1) * 100);
     setDownCount(code === "investidor" ? effective?.max_down_payment_installments || 6 : 1);
-    setMonths(effective?.max_installments || 120);
+    setMonths(code === "safra" ? 0 : effective?.max_installments || 120);
     setWithBalloons(code === "safra");
     setBalloonPercent(Number(effective?.balloon_limit_pct ?? 0.4) * 100);
-    setBalloonCount(code === "safra" ? Number(effective?.parameters?.annual_balloon_max_count ?? 4) : 4);
+    setBalloonCount(4);
     setConstructionCount(Number(config?.max_construction_installments || 24));
     setMethod("price"); setDownDueOverride(null); setFirstDueOverride(null);
     setConstructionDueOverride(null); setBalloonDueOverride(null); setError("");
@@ -143,7 +142,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
       if (!unit || !policy) return;
       if (sales) {
         submitting.current = true; setBusy(true);
-        await saveGeneralProposal(loaded.data, sales, { unitId, leadId, policyId: basePolicy!.id, commercialPlan, price, down, downCount, downFirstDue: downDue, months, balloons, balloonCount, firstDue, method, plan, constructionCount: investor ? constructionCount : undefined, constructionFirstDue: investor ? constructionFirstDue : undefined, firstBalloonDue: seasonal && withBalloons ? firstBalloonDue : undefined }, new FormData(event.currentTarget));
+        await saveGeneralProposal(loaded.data, sales, { unitId, leadId, policyId: basePolicy!.id, commercialPlan, price, down, downCount, downFirstDue: downDue, months, balloons, balloonCount, firstDue, method, plan, constructionCount: investor ? constructionCount : undefined, constructionFirstDue: investor ? constructionFirstDue : undefined, firstBalloonDue: seasonal && balloons > 0 ? firstBalloonDue : undefined }, new FormData(event.currentTarget));
         await done("Proposta registrada."); close(); return;
       }
       if (!lead) return;
@@ -200,13 +199,13 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
 
         <fieldset disabled={busy || !policy} className={styles.proposalSection}>
           <legend>3. Entrada em percentual</legend>
-          <p>{investor ? "A entrada segue o percentual do Plano Investidor/Construtor, sem juros nesta etapa." : "O percentual permanece fixo quando você ajusta o valor da proposta."}</p>
+          <p>{investor ? "A entrada segue o percentual do Plano Investidor/Construtor, sem juros nesta etapa." : seasonal ? "Entrada à vista, sem juros. Todo o saldo será distribuído nos balões anuais." : "O percentual permanece fixo quando você ajusta o valor da proposta."}</p>
           <div className={styles.formGrid}>
             <label>Entrada (%)<input required type="number" min={minDownPercent} max={investor ? minDownPercent : 100} readOnly={investor} step="0.01" value={downPercent} onChange={e => setDownPercent(Number(e.target.value))} /><small>{investor ? "Percentual do plano: " : "Mínimo: "}{percentLabel(minDownPercent / 100)}</small></label>
-            <label>Parcelas da entrada<select value={downCount} onChange={e => { setDownCount(Number(e.target.value)); setDownDueOverride(null); setFirstDueOverride(null); }}>{Array.from({ length: maxDownCount }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n === 1 ? "À vista" : `${n} vezes`}</option>)}</select><small>{downRate ? `${percentLabel(downRate)} a.m. na entrada` : "Sem juros na entrada"}</small></label>
+            {!seasonal && <label>Parcelas da entrada<select value={downCount} onChange={e => { setDownCount(Number(e.target.value)); setDownDueOverride(null); setFirstDueOverride(null); }}>{Array.from({ length: maxDownCount }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n === 1 ? "À vista" : `${n} vezes`}</option>)}</select><small>{downRate ? `${percentLabel(downRate)} a.m. na entrada` : "Sem juros na entrada"}</small></label>}
           </div>
-          <div className={styles.calculatedBox}><span>Entrada: <strong data-testid="entry-total">{money.format(down)}</strong></span><span>{downCount} × <strong>{money.format(entryRows[0]?.amount || 0)}</strong>{downRate ? " com juros" : " sem juros"}</span></div>
-          <p className={styles.proposalHint}>Entrada parcelada: primeiro vencimento sugerido para o próximo mês.</p>
+          <div className={styles.calculatedBox}><span>Entrada: <strong data-testid="entry-total">{money.format(down)}</strong></span>{seasonal ? <span>{down > 0 ? "À vista · sem juros" : "Sem entrada, conforme a política comercial"}</span> : <span>{downCount} × <strong>{money.format(entryRows[0]?.amount || 0)}</strong>{downRate ? " com juros" : " sem juros"}</span>}</div>
+          {!seasonal && <p className={styles.proposalHint}>Entrada parcelada: primeiro vencimento sugerido para o próximo mês.</p>}
         </fieldset>
 
         {investor && <fieldset disabled={busy || !policy} className={styles.proposalSection}>
@@ -220,7 +219,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
           <p className={styles.proposalHint}>Entrada e obras podem ter vencimentos no mesmo período. Confira a soma de cada mês no cronograma antes de apresentar a proposta.</p>
         </fieldset>}
 
-        <fieldset disabled={busy || !policy} className={styles.proposalSection}>
+        {!seasonal && <fieldset disabled={busy || !policy} className={styles.proposalSection}>
           <legend>{investor ? "5. Financiamento do saldo" : "4. Parcelamento e amortização"}</legend>
           <div className={styles.formGrid}>
             <label>{investor ? "Parcelas do saldo" : "Parcelas mensais"}{investor ? <select value={months} onChange={e => changeMonths(Number(e.target.value))}>{allowedTerms.map(term => <option key={term} value={term}>{term} vezes</option>)}</select> : <input required type="number" min={1} max={policy?.max_installments || 180} step={1} value={months} onChange={e => changeMonths(Number(e.target.value))} />}</label>
@@ -232,16 +231,24 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
             <label data-selected={method === "price"}><input type="radio" name="amortization_method" value="price" checked={method === "price"} onChange={() => setMethod("price")} /><span><strong>Tabela Price</strong><small>Mensais constantes antes da correção pelo indexador.</small></span></label>
             {commercialPlan === "flex" && <label data-selected={method === "sacoc"}><input type="radio" name="amortization_method" value="sacoc" checked={method === "sacoc"} onChange={() => setMethod("sacoc")} /><span><strong>SACOC · Gradiente</strong><small>Mensais crescentes, com juros compostos sobre cada cota.</small></span></label>}
           </div>
-        </fieldset>
+        </fieldset>}
 
         <fieldset disabled={busy || !policy} className={styles.proposalSection}>
-          <legend>{investor ? "6. Balões durante as obras" : seasonal ? "5. Pagamentos na safra" : "5. Balões anuais"}</legend>
-          <label className={styles.balloonToggle}><input type="checkbox" checked={withBalloons} disabled={!seasonal && maxBalloonCount === 0 && !withBalloons} onChange={e => setWithBalloons(e.target.checked)} />{investor ? "Distribuir parte das obras em balões" : seasonal ? "Incluir pagamentos anuais na safra" : "Incluir balões na proposta"}</label>
-          <p>{investor ? investorBalloonCount + " balões de " + money.format(investorBalloonAmount) + ", dentro dos " + percentLabel(Number(configuration?.construction_pct || 0)) + " das obras. O saldo financiado permanece separado." : "Até " + percentLabel(maxBalloonPercent / 100) + " do valor do lote no total, em até " + Number(policy?.parameters?.annual_balloon_max_count ?? 4) + " balões. Esse valor é retirado do saldo das mensais."}</p>
-          {maxBalloonCount === 0 && <p className={styles.proposalHint}>{investor ? "Disponível com obras em " + maxConstructionCount + " parcelas, desde que o valor desta etapa comporte os balões." : seasonal ? "Escolha um primeiro vencimento da safra dentro do período das parcelas mensais." : "Disponível para prazos a partir de " + (policy?.balloon_frequency_months || 12) + " meses."}</p>}
-          {seasonal && <div className={styles.formGrid}><label>Primeiro vencimento da safra<input type="date" required={withBalloons} disabled={!withBalloons} min={firstMonthlyDue} max={lastMonthlyDue} value={firstBalloonDue} onChange={e => setBalloonDueOverride(e.target.value)} /><small>Os próximos balões repetem o mês escolhido, a cada {policy?.balloon_frequency_months || 12} meses.</small></label></div>}
-          {withBalloons && <>
-            {!investor && <div className={styles.formGrid}>
+          <legend>{investor ? "6. Balões durante as obras" : seasonal ? "4. Pagamentos anuais na safra" : "5. Balões anuais"}</legend>
+          {seasonal ? <>
+            <p>O saldo após a entrada é dividido em até quatro balões anuais, sem juros e sem parcelas mensais.</p>
+            <div className={styles.formGrid}>
+              <label>Quantidade de balões<select value={balloonCount} disabled={balloons === 0} onChange={e => setBalloonCount(Number(e.target.value))}>{balloons === 0 ? <option value={0}>Sem saldo após a entrada</option> : [1, 2, 3, 4].map(n => <option key={n} value={n}>{n} {n === 1 ? "balão anual" : "balões anuais"}</option>)}</select></label>
+              <label>Primeiro vencimento da safra<input type="date" required={balloons > 0} disabled={balloons === 0} min={suggestedFirstDue || today()} value={firstBalloonDue} onChange={e => setBalloonDueOverride(e.target.value)} /><small>Os próximos vencimentos ocorrem a cada 12 meses, na data escolhida.</small></label>
+            </div>
+            <p className={styles.proposalHint}><strong>Índice de correção monetária: {proposalCorrectionDescription(policy?.indexer)}</strong></p>
+          </> : <>
+            <label className={styles.balloonToggle}><input type="checkbox" checked={withBalloons} disabled={maxBalloonCount === 0 && !withBalloons} onChange={e => setWithBalloons(e.target.checked)} />{investor ? "Distribuir parte das obras em balões" : "Incluir balões na proposta"}</label>
+            <p>{investor ? investorBalloonCount + " balões de " + money.format(investorBalloonAmount) + ", dentro dos " + percentLabel(Number(configuration?.construction_pct || 0)) + " das obras. O saldo financiado permanece separado." : "Até " + percentLabel(maxBalloonPercent / 100) + " do valor do lote no total, em até " + Number(policy?.parameters?.annual_balloon_max_count ?? 4) + " balões. Esse valor é retirado do saldo das mensais."}</p>
+            {maxBalloonCount === 0 && <p className={styles.proposalHint}>{investor ? "Disponível com obras em " + maxConstructionCount + " parcelas, desde que o valor desta etapa comporte os balões." : "Disponível para prazos a partir de " + (policy?.balloon_frequency_months || 12) + " meses."}</p>}
+          </>}
+          {(seasonal || withBalloons) && <>
+            {!investor && !seasonal && <div className={styles.formGrid}>
               <label>Percentual total em balões (%)<input required type="number" min={0.01} max={maxBalloonPercent} step="0.01" value={balloonPercent} onChange={e => setBalloonPercent(Number(e.target.value))} /></label>
               <label>Quantidade de balões<select value={balloonCount} onChange={e => setBalloonCount(Number(e.target.value))}>{Array.from({ length: maxBalloonCount }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} {n === 1 ? "balão" : "balões"}</option>)}</select></label>
             </div>}
@@ -251,12 +258,12 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
         </fieldset>
 
         <fieldset disabled={busy || !policy} className={styles.proposalSection}>
-          <legend>{investor ? "7. Vencimentos e observações" : "6. Vencimentos e observações"}</legend>
+          <legend>{investor ? "7. Vencimentos e observações" : seasonal ? "5. Vencimentos e observações" : "6. Vencimentos e observações"}</legend>
           <div className={styles.formGrid}>
-            <label>Primeiro vencimento da entrada<input required type="date" min={today()} value={downDue} onChange={e => { setDownDueOverride(e.target.value); setFirstDueOverride(null); }} /></label>
-            <label>{investor ? "Primeiro vencimento do saldo" : "Primeiro vencimento mensal"}<input required type="date" min={suggestedFirstDue || today()} value={firstDue} onChange={e => setFirstDueOverride(e.target.value)} /></label>
+            <label>{seasonal && down === 0 ? "Data de referência da proposta" : "Primeiro vencimento da entrada"}<input required type="date" min={today()} value={downDue} onChange={e => { setDownDueOverride(e.target.value); setFirstDueOverride(null); }} /></label>
+            {!seasonal && <label>{investor ? "Primeiro vencimento do saldo" : "Primeiro vencimento mensal"}<input required type="date" min={suggestedFirstDue || today()} value={firstDue} onChange={e => setFirstDueOverride(e.target.value)} /></label>}
           </div>
-          <p className={styles.proposalHint}>{investor ? "O saldo começa no mês seguinte ao fim da entrada e da etapa de obras." : "As mensais começam no mês seguinte à última entrada."}{Number(policy?.grace_months) > 0 ? ` Carência adicional de ${policy?.grace_months} meses.` : ""}</p>
+          <p className={styles.proposalHint}>{investor ? "O saldo começa no mês seguinte ao fim da entrada e da etapa de obras." : seasonal ? "Escolha o primeiro vencimento anual a partir do mês seguinte à entrada ou à data de referência da proposta." : "As mensais começam no mês seguinte à última entrada."}{Number(policy?.grace_months) > 0 ? ` Carência adicional de ${policy?.grace_months} meses.` : ""}</p>
           {(downDueOverride !== null || firstDueOverride !== null || constructionDueOverride !== null || balloonDueOverride !== null) && <button type="button" onClick={() => { setDownDueOverride(null); setFirstDueOverride(null); setConstructionDueOverride(null); setBalloonDueOverride(null); }}>Restaurar datas sugeridas</button>}
           <label className={styles.proposalLabel}>Observações para a Diretoria<textarea name="conditions_text" maxLength={4000} rows={3} placeholder="Informações relevantes para a análise da proposta" value={conditions} onChange={e => setConditions(e.target.value)} /></label>
         </fieldset>
@@ -267,10 +274,10 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
         <span className={styles.selectedPlanBadge} data-testid="selected-plan">{proposalPlanLabel(commercialPlan)}</span>
         <p>{unit ? `${unit.unit_code} · ${unit.area} m²` : "Selecione um lote para simular"}</p>
         {investor && <div className={styles.constructionHighlight}><span>Durante as obras</span><strong data-testid="construction-monthly">{validAmounts && validTerm ? money.format(constructionRows[0]?.amount || 0) : "—"}</strong><small>{constructionCount} parcelas sem juros{withBalloons ? " + " + balloonCount + " balões" : ""}</small></div>}
-        <div className={styles.monthlyHighlight}><span>{investor ? "Mensal do saldo após as obras" : "Primeira mensal"}</span><strong data-testid="first-monthly">{validAmounts && validTerm ? money.format(monthlyRows[0]?.amount || 0) : "—"}</strong><small>{months} mensais · {methodLabels[method]}</small>{investor && <small>Primeiro vencimento: {dateLabel(monthlyRows[0]?.due_date || "")}</small>}{method === "sacoc" && <span>Última: {validAmounts && validTerm ? money.format(monthlyRows.at(-1)?.amount || 0) : "—"}</span>}</div>
-        <dl><div><dt>Valor do lote</dt><dd>{money.format(price)}</dd></div><div><dt>Entrada · {percentLabel(downPercent / 100)}</dt><dd>{money.format(down)}</dd></div>{investor && <div><dt>Obras · {percentLabel(Number(configuration?.construction_pct || 0))}</dt><dd>{money.format(constructionTotal)}</dd></div>}<div><dt>{investor ? "Balões incluídos nas obras" : seasonal ? "Balões da safra" : "Balões · " + (withBalloons ? percentLabel(balloonPercent / 100) : "sem balões")}</dt><dd>{money.format(balloons)}</dd></div><div><dt>{investor ? "Saldo a financiar" : "Saldo das mensais"}</dt><dd data-testid="monthly-principal">{validAmounts && validTerm ? money.format(principal) : "—"}</dd></div><div><dt>Juros das mensais</dt><dd>{percentLabel(monthlyRate)} a.m.</dd></div><div><dt>Total do fluxo com juros</dt><dd>{validAmounts && validTerm ? money.format(total) : "—"}</dd></div></dl>
-        {seasonal && withBalloons && balloonRows[0] && <p className={styles.proposalHint}>Primeiro pagamento da safra: <strong>{dateLabel(balloonRows[0].due_date)}</strong> · {money.format(balloonRows[0].amount)}.</p>}
-        <p className={styles.proposalHint}>Estimativa sem correção futura por {policy?.indexer || "indexador"}. Balões nominais.{investor ? " Entrada e obras sem juros; juros aplicados ao saldo financiado." : " Eventual carência apenas adia vencimentos."}</p>
+        {seasonal ? <div className={styles.monthlyHighlight}><span>{balloons > 0 ? "Balão anual" : "Pagamento na entrada"}</span><strong data-testid="annual-balloon">{validAmounts && validTerm && validSchedule ? money.format(balloonRows[0]?.amount ?? down) : "—"}</strong><small>{balloons > 0 ? `${balloonCount} ${balloonCount === 1 ? "pagamento anual" : "pagamentos anuais"} · sem juros` : "Quitação integral na entrada"}</small><span>Sem parcelas mensais</span></div> : <div className={styles.monthlyHighlight}><span>{investor ? "Mensal do saldo após as obras" : "Primeira mensal"}</span><strong data-testid="first-monthly">{validAmounts && validTerm ? money.format(monthlyRows[0]?.amount || 0) : "—"}</strong><small>{months} mensais · {methodLabels[method]}</small>{investor && <small>Primeiro vencimento: {dateLabel(monthlyRows[0]?.due_date || "")}</small>}{method === "sacoc" && <span>Última: {validAmounts && validTerm ? money.format(monthlyRows.at(-1)?.amount || 0) : "—"}</span>}</div>}
+        <dl><div><dt>Valor do lote</dt><dd>{money.format(price)}</dd></div><div><dt>Entrada · {percentLabel(downPercent / 100)}</dt><dd>{money.format(down)}</dd></div>{investor && <div><dt>Obras · {percentLabel(Number(configuration?.construction_pct || 0))}</dt><dd>{money.format(constructionTotal)}</dd></div>}<div><dt>{investor ? "Balões incluídos nas obras" : seasonal ? "Saldo nos balões da safra" : "Balões · " + (withBalloons ? percentLabel(balloonPercent / 100) : "sem balões")}</dt><dd>{money.format(balloons)}</dd></div>{!seasonal && <div><dt>{investor ? "Saldo a financiar" : "Saldo das mensais"}</dt><dd data-testid="monthly-principal">{validAmounts && validTerm ? money.format(principal) : "—"}</dd></div>}<div><dt>{seasonal ? "Juros do plano" : "Juros das mensais"}</dt><dd>{seasonal ? "Sem juros" : `${percentLabel(monthlyRate)} a.m.`}</dd></div><div><dt>{seasonal ? "Total sem correção monetária" : "Total do fluxo com juros"}</dt><dd>{validAmounts && validTerm ? money.format(total) : "—"}</dd></div></dl>
+        {seasonal && balloonRows[0] && <p className={styles.proposalHint}>Primeiro pagamento da safra: <strong>{dateLabel(balloonRows[0].due_date)}</strong> · {money.format(balloonRows[0].amount)}.</p>}
+        <p className={styles.proposalHint}>Estimativa sem correção futura por {policy?.indexer || "indexador"}. Balões nominais.{investor ? " Entrada e obras sem juros; juros aplicados ao saldo financiado." : seasonal ? " Entrada à vista e balões anuais sem juros." : " Eventual carência apenas adia vencimentos."}</p>
         {!validAmounts && price > 0 && <p className="feedback error" role="alert">Confira os percentuais: entrada e balões não podem superar o valor do lote.</p>}
         {validAmounts && validTerm && !validSchedule && <p className="feedback error" role="alert">Confira os vencimentos e os valores das etapas. O cronograma precisa respeitar o período do plano.</p>}
         {policy && <><hr /><strong>{policy.name}</strong>{corporate ? <p className={styles.proposalHint}>{compliance.requiresApproval ? "Aprovação necessária" : "Dentro da política comercial"}</p> : <p className={styles.proposalHint}>Ao encaminhar, o lote fica reservado por {policy.reservation_validity_hours} horas. A proposta depende da aprovação da Diretoria.</p>}</>}

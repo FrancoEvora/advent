@@ -28,6 +28,9 @@ begin
           'schedule_reference_date',(now() at time zone 'America/Sao_Paulo')::date,
           'first_due',(now() at time zone 'America/Sao_Paulo')::date+30);
       end if;
+      if code='investidor' and policy.parameters#>>'{proposal_plans,investidor,construction_start_rule}'='after_entry' then
+        terms:=terms||jsonb_build_object('construction_first_due',((due+make_interval(months=>count-1))::date+interval '1 month')::date);
+      end if;
       quote:=private.quote_commercial_proposal_price(policy,terms);
       assert (quote->>'entry_discount_amount')::numeric=expected_entry_discount,'Entry discount mismatch or client amount trusted';
       assert (quote->>'entry_net_amount')::numeric=40000-expected_entry_discount,'Entry net mismatch';

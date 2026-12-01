@@ -39,6 +39,13 @@ export function savedBalloonCharges(proposal: SavedPaymentSummary): { principal:
 }
 
 export function proposalFinancingStartDescription(proposal: SavedPaymentSummary): string | null {
+  if (proposal.commercial_plan === "investidor" && proposal.plan_terms?.construction_start_rule === "after_entry") {
+    const works = proposal.payment_plan?.find(row => (row.installment_type ?? row.type) === "reforco");
+    const balance = proposal.payment_plan?.find(row => (row.installment_type ?? row.type) === "mensal");
+    if (typeof works?.due_date !== "string" || typeof balance?.due_date !== "string") return null;
+    const format = (date: string) => date.split("-").reverse().join("/");
+    return `Etapas em sequência: entrada, parcelas de obras e saldo financiado. Primeira parcela de obras em ${format(works.due_date)}, a partir do mês seguinte à última entrada. Primeira mensal do saldo em ${format(balance.due_date)}, após a última parcela de obras.`;
+  }
   if (proposal.commercial_plan !== "flex" || proposal.plan_terms?.financing_start_rule !== "proposal_plus_30_days") return null;
   const monthly = proposal.payment_plan?.find(row => (row.installment_type ?? row.type) === "mensal");
   if (!monthly || typeof monthly.due_date !== "string") return null;

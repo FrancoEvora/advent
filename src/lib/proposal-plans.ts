@@ -28,6 +28,7 @@ export type ProposalPlanConfig = {
   entry_discount_max_installments?: number;
   balloon_interest_mode?: "none" | "compound_monthly";
   financing_start_rule?: "proposal_plus_30_days";
+  construction_start_rule?: "after_entry";
 };
 
 export type ProposalCommercialQuote = {
@@ -305,6 +306,7 @@ export type ProposalPlanInput = BrokerPlanInput & {
   firstBalloonDue?: string;
   financingStartRule?: "proposal_plus_30_days";
   scheduleReferenceDate?: string;
+  constructionStartRule?: "after_entry";
 };
 
 export function isProposalPlanDate(value: string | undefined): value is string {
@@ -462,6 +464,7 @@ export function buildProposalPlan(input: ProposalPlanInput): PaymentRow[] {
   const { constructionTotal, constructionCount, constructionFirstDue } = input;
   if (!isNumberIn(constructionTotal, 0.01, input.salePrice) || !isIntegerIn(constructionCount, 1, 360)
     || !isProposalPlanDate(constructionFirstDue) || constructionFirstDue < input.downDue
+    || (input.constructionStartRule === "after_entry" && constructionFirstDue < proposalPlanMinimumBalanceDate(input.downDue, input.downCount, input.downFrequencyDays))
     || input.downRate !== 0 || input.graceMonths !== 0
     || roundMoney(input.balloonTotal) > roundMoney(constructionTotal)
     || roundMoney(input.downPayment + constructionTotal) > roundMoney(input.salePrice)

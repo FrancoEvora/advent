@@ -12,7 +12,7 @@ export type GeneralProposalTerms = {
   price: number; down: number; downCount: number; downFirstDue: string; months: number;
   balloons: number; balloonCount: number; firstDue: string; method: AmortizationMethod;
   plan: PaymentRow[]; constructionTotal?: number; constructionCount?: number;
-  constructionFirstDue?: string; firstBalloonDue?: string;
+  constructionFirstDue?: string; firstBalloonDue?: string; constructionStartRule?: "after_entry";
   commercialQuote?: ProposalCommercialQuote;
   financingStartRule?: "proposal_plus_30_days"; scheduleReferenceDate?: string;
 };
@@ -60,6 +60,7 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
     balloon_count: balloonCount,
     ...(quote ? { pricing: quote } : {}),
     ...(commercialPlan === "investidor" ? {
+      ...(terms.constructionStartRule ? { construction_start_rule: terms.constructionStartRule } : {}),
       construction_count: terms.constructionCount,
       construction_first_due: terms.constructionFirstDue,
     } : {}),

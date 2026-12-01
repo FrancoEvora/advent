@@ -54,6 +54,9 @@ begin
         elsif code='investidor' then
           terms:=terms||jsonb_build_object('down_count',1,'construction_first_due',due,'first_due',((due+interval '5 months')::date+interval '1 month')::date);
         end if;
+        if code='investidor' and policy.parameters#>>'{proposal_plans,investidor,construction_start_rule}'='after_entry' then
+          terms:=terms||jsonb_build_object('construction_first_due',(due+interval '1 month')::date);
+        end if;
         perform set_config('request.jwt.claims',jsonb_build_object('sub',case when path='broker' then broker else administrator end,'role','authenticated')::text,true);
         set local role authenticated;
         if path='broker' then
@@ -97,6 +100,10 @@ begin
           assert saved.plan_terms->>'financing_start_rule'='proposal_plus_30_days','Schedule rule lost during save';
           assert saved.policy_snapshot->'plan_terms'->>'financing_start_rule'='proposal_plus_30_days','Schedule rule lost in snapshot';
           assert (saved.plan_terms->>'first_due')::date=(now() at time zone 'America/Sao_Paulo')::date+30,'Saved financing postponed';
+        end if;
+        if code='investidor' and policy.parameters#>>'{proposal_plans,investidor,construction_start_rule}'='after_entry' then
+          assert saved.plan_terms->>'construction_start_rule'='after_entry' and saved.policy_snapshot->'plan_terms'->>'construction_start_rule'='after_entry','Sequential stage rule not saved';
+          assert not exists(select 1 from jsonb_array_elements(saved.payment_plan) row where row->>'installment_type'<>'entrada' and (row->>'due_date')::date<=due),'Saved stage overlaps entry';
         end if;
         assert saved.sale_price=net_amount and saved.discount_amount=greatest(unit_row.list_price-net_amount,0),'Stored total discount differs from stock price versus net';
         assert saved.plan_terms->'pricing'=quote and saved.policy_snapshot->'pricing'=quote and saved.policy_snapshot->'calculation_version'='2'::jsonb,'Canonical pricing snapshot missing or trusted client fields';

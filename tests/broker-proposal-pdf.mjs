@@ -136,3 +136,17 @@ assert.ok(parallelText.includes(`Total previsto em 03/2027: ${money.format(first
 const { proposalFinancingStartDescription } = require('../src/lib/proposal-payment-label.ts');
 assert.equal(proposalFinancingStartDescription({ ...parallelDoc, plan_terms: { pricing: parallelQuote } }), null);
 console.log('PDF records the fixed first due date and the combined first-month commitment; legacy documents keep their saved terms.');
+
+const sequentialQuote = quoteProposalPlan({ baseAmount: 100000, commercialPlan: 'investidor', policy: entryPolicy, constructionCount: 24, downCount: 6, downPaymentPercent: 10 });
+const sequentialInput = { ...pricingV2Input('investidor', sequentialQuote), downPayment: sequentialQuote.entry_net_amount, downCount: 6, downDue: '2096-01-31', constructionCount: 24, constructionFirstDue: '2096-07-30', firstDue: '2098-07-30', constructionStartRule: 'after_entry', monthlyRate: .006 };
+const sequentialRows = buildProposalPlan(sequentialInput); assert.ok(sequentialRows.length);
+const sequentialDoc = { customer_name: 'Cliente sintético', project_name: 'Projeto de teste', unit_code: 'SEQUENTIAL-TEST', area: 300, commercial_plan: 'investidor', sale_price: sequentialQuote.net_amount, down_payment: sequentialInput.downPayment, balloon_total: 0, monthly_interest_rate: .006, indexer: 'IPCA', amortization_method: 'price', plan_terms: { pricing: sequentialQuote, construction_total: sequentialInput.constructionTotal, construction_start_rule: 'after_entry' }, payment_plan: sequentialRows };
+const sequentialFile = path.join(output, 'constructor-sequential-stages.pdf');
+fs.writeFileSync(sequentialFile, await createBrokerProposalPdf(sequentialDoc));
+const sequentialText = execFileSync('pdftotext', [sequentialFile, '-'], { encoding: 'utf8' }).replace(/\s+/g, ' ');
+assert.match(sequentialText, /Etapas em sequência: entrada, parcelas de obras e saldo financiado/);
+assert.match(sequentialText, /Primeira parcela de obras em 30\/07\/2096/);
+assert.match(sequentialText, /Primeira mensal do saldo em 30\/07\/2098/);
+assert.ok(!sequentialText.includes('eventual coincidência entre entrada e obras'));
+assert.equal(proposalFinancingStartDescription({ ...sequentialDoc, plan_terms: { pricing: sequentialQuote } }), null);
+console.log('Sequential Constructor PDF preserves the agreed stage dates; historical documents retain their original schedule.');

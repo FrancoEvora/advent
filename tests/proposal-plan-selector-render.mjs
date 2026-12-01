@@ -454,3 +454,32 @@ for (let count = 1; count <= 6; count++) {
   assert.ok(!afterEntryView.html().includes('data-testid="flex-overlap"'));
 }
 console.log('Restored Flex: all six entry terms finish before monthly financing begins, with original interest and entry discounts.');
+
+const sequentialFixture = structuredClone(afterEntryFixture);
+sequentialFixture.commerce.policies[0].parameters.proposal_plans.investidor.construction_start_rule = 'after_entry';
+const sequentialView = harness(sequentialFixture);
+sequentialView.price(400000); sequentialView.plan('investidor');
+for (let count = 1; count <= 6; count++) {
+  sequentialView.change('Parcelas da entrada', 'select', count);
+  sequentialView.change('Primeiro vencimento da entrada', 'input', '2096-01-31');
+  for (const works of [1, 12, 24]) {
+    sequentialView.change('Parcelas durante as obras', 'select', works);
+    const doc = sequentialView.document();
+    const lastEntry = doc.payment_plan.filter(row => row.installment_type === 'entrada').at(-1).due_date;
+    const workRows = doc.payment_plan.filter(row => row.installment_type === 'reforco');
+    const addMonth = require('../src/lib/broker-payment-plan.ts').calendarMonth;
+    assert.equal(workRows[0].due_date, addMonth(lastEntry, 1));
+    assert.equal(doc.payment_plan.find(row => row.installment_type === 'mensal').due_date, addMonth(workRows.at(-1).due_date, 1));
+    assert.equal(sequentialView.field('Primeiro vencimento das obras', 'input').props.min, workRows[0].due_date);
+    assert.equal(doc.plan_terms.construction_start_rule, 'after_entry');
+    assert.equal(doc.plan_terms.pricing.entry_discount_amount, [4000, 3200, 2400, 1600, 800, 0][count - 1]);
+    assert.ok(sequentialView.html().includes('Etapas em sequência: primeiro a entrada'));
+    assert.ok(!sequentialView.html().includes('Entrada e obras podem ter vencimentos no mesmo período'));
+  }
+}
+sequentialView.toggle();
+const sequentialDoc = sequentialView.document();
+assert.ok(sequentialDoc.payment_plan.filter(row => row.installment_type === 'balao').every(row => row.due_date > sequentialDoc.payment_plan.filter(row => row.installment_type === 'entrada').at(-1).due_date));
+sequentialView.change('Primeiro vencimento das obras', 'input', sequentialDoc.payment_plan.filter(row => row.installment_type === 'entrada').at(-1).due_date);
+assert.throws(() => sequentialView.document(), /Revise os valores, as datas/);
+console.log('Constructor: entry, works and financed balance follow sequentially for all six entry counts; overlapping works are blocked and work balloons follow their stage.');

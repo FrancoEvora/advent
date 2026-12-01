@@ -430,3 +430,27 @@ parallelView.plan('safra');
 assert.equal(parallelView.document().plan_terms.first_due, null);
 assert.equal(parallelView.document().plan_terms.financing_start_rule, undefined);
 console.log('Flex starts in 30 days for all six entry counts, locks its monthly date, displays overlap totals and preserves Constructor/Safra.');
+
+// Restoring the sequential policy must change the already-deployed simulator
+// without altering discounts or allowing an overlap through the date field.
+const afterEntryFixture = structuredClone(parallelFixture);
+delete afterEntryFixture.commerce.policies[0].parameters.proposal_plans.flex.financing_start_rule;
+const afterEntryView = harness(afterEntryFixture);
+afterEntryView.price(400000);
+afterEntryView.change('Entrada (%)', 'input', 10);
+for (let count = 1; count <= 6; count++) {
+  afterEntryView.change('Parcelas da entrada', 'select', count);
+  afterEntryView.change('Primeiro vencimento da entrada', 'input', '2096-01-31');
+  const doc = afterEntryView.document();
+  const lastEntry = doc.payment_plan.filter(row => row.installment_type === 'entrada').at(-1).due_date;
+  const firstMonthly = doc.payment_plan.find(row => row.installment_type === 'mensal').due_date;
+  assert.equal(firstMonthly, require('../src/lib/broker-payment-plan.ts').calendarMonth(lastEntry, 1));
+  assert.equal(afterEntryView.field('Primeiro vencimento mensal', 'input').props.min, firstMonthly);
+  assert.equal(doc.plan_terms.financing_start_rule, undefined);
+  assert.equal(doc.plan_terms.pricing.entry_discount_amount, [4000, 3200, 2400, 1600, 800, 0][count - 1]);
+  assert.equal(doc.monthly_interest_rate, .006);
+  assert.ok(afterEntryView.html().includes('As mensais começam no mês seguinte à última entrada.'));
+  assert.ok(!afterEntryView.html().includes('Entrada parcelada e mensais são pagas em paralelo'));
+  assert.ok(!afterEntryView.html().includes('data-testid="flex-overlap"'));
+}
+console.log('Restored Flex: all six entry terms finish before monthly financing begins, with original interest and entry discounts.');

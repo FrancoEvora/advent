@@ -1,5 +1,16 @@
 # Planos comerciais — revisão de 1º de dezembro de 2026
 
+## Condição vigente: taxa única de 0,60% ao mês
+
+A política ativa agora utiliza **0,60% ao mês em todos os prazos de financiamento do Flex e do Investidor/Construtor**, inclusive 240 meses. A taxa também se aplica à capitalização dos balões Flex e à SACOC. No Construtor, refere-se ao saldo após a etapa de obras; entrada e obras conservam suas condições. Permanecem o IPCA, os descontos, os limites e os cronogramas de propostas já salvas.
+
+No Flex, as opções de 96, 120, 180 e 240 parcelas usam a mesma taxa. No Construtor, as opções de 120, 180 e 240 parcelas também usam 0,60%. A taxa padrão e todas as faixas foram atualizadas na política consultada pelos simuladores geral e do corretor. A alteração foi aplicada e verificada no banco de produção, sem necessidade de modificar o código da interface.
+
+Verificação: simulações sintéticas no servidor para todos os prazos ofertados, cálculo Price, SACOC, juros dos balões e rejeição de taxas antigas. Teste local confirmou que a migração preserva os demais parâmetros e propostas anteriores, além de registrar a alteração uma única vez na auditoria.
+
+**Histórico:** as análises abaixo descrevem condições anteriores e não representam a taxa vigente.
+
+
 ## Atualização autorizada: Flex de 240 meses a 0,67% ao mês
 
 A condição do **Flex em 240 meses passa a 0,67% ao mês**, substituindo os 0,85% da análise original abaixo. A taxa também é utilizada na SACOC e nos balões do Flex. O Construtor mantém sua tabela própria, com 240 meses a 0,85%. A faixa vigente alcança os prazos de 181 a 240 meses; propostas e contratos já salvos preservam seus cronogramas.

@@ -117,9 +117,14 @@ assert.equal(view.document().customer_name, "Cliente sintético");
 assert.equal(view.document().conditions_text, "Observação preservada");
 assert.ok(view.html().includes('value="sacoc"'));
 assert.equal(view.field("Entrada (%)", "input").props.value, 0);
+view.find(node => node.type === "input" && node.props.name === "amortization_method" && node.props.value === "sacoc").props.onChange();
+view.render();
+assert.equal(view.document().amortization_method, "sacoc");
 console.log("Plan handlers preserve buyer, lot, proposed price and notes; Investor rates and work balloons are consistent");
 
 view.plan("safra");
+assert.ok(!view.html().includes('value="sacoc"'), "Safra must not offer SACOC");
+assert.equal(view.document().amortization_method, "price", "Switching from Flex SACOC to Safra must reset to Price");
 view.change("Parcelas mensais", "input", 6);
 const seasonalDate = view.field("Primeiro vencimento da safra", "input");
 view.change("Primeiro vencimento da safra", "input", seasonalDate.props.min);

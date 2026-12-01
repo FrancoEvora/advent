@@ -131,7 +131,7 @@ const validRows = (rows: PaymentRow[]) => rows.every(row => isProposalPlanDate(r
 export function buildProposalPlan(input: ProposalPlanInput): PaymentRow[] {
   // Deliberately keep legacy schedules, ordering and rounding byte-for-byte compatible.
   if (input.commercialPlan === "flex") return buildBrokerPlan(input);
-  if (!validInput(input)) return [];
+  if (!validInput(input) || input.method !== "price") return [];
 
   if (input.commercialPlan === "safra") {
     if (roundMoney(input.downPayment + input.balloonTotal) > roundMoney(input.salePrice)
@@ -153,7 +153,7 @@ export function buildProposalPlan(input: ProposalPlanInput): PaymentRow[] {
   const { constructionTotal, constructionCount, constructionFirstDue } = input;
   if (!isNumberIn(constructionTotal, 0.01, input.salePrice) || !isIntegerIn(constructionCount, 1, 360)
     || !isProposalPlanDate(constructionFirstDue) || constructionFirstDue < input.downDue
-    || input.method !== "price" || input.downRate !== 0 || input.graceMonths !== 0
+    || input.downRate !== 0 || input.graceMonths !== 0
     || roundMoney(input.balloonTotal) > roundMoney(constructionTotal)
     || roundMoney(input.downPayment + constructionTotal) > roundMoney(input.salePrice)
     || (input.balloonCount > 0 && input.balloonCount * input.balloonFrequency > constructionCount)

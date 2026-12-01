@@ -115,6 +115,7 @@ test("Safra custom annual dates stay within the financed term and preserve amoun
   assert.deepEqual(rows.filter(row => row.installment_type === "balao").map(row => row.due_date), ["2027-10-31", "2028-10-31"]);
   assert.ok(rows.filter(row => row.installment_type === "balao").every(row => row.phase === "safra"));
   assert.deepEqual(rows.map(row => row.amount), buildBrokerPlan(input).map(row => row.amount));
+  assert.deepEqual(buildProposalPlan({ ...input, method: "sacoc" }), [], "Safra must only accept Price");
   assert.deepEqual(buildProposalPlan({ ...input, firstBalloonDue: "2027-07-30" }), []);
   assert.deepEqual(buildProposalPlan({ ...input, firstBalloonDue: "2028-07-31" }), []);
   assert.equal(sum(rows.filter(row => row.installment_type === "balao")), 79200);

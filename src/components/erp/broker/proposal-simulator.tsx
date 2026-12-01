@@ -230,7 +230,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
           <p className={styles.proposalHint}><strong>Índice de correção monetária: {proposalCorrectionDescription(policy?.indexer)}</strong></p>
           <div className={styles.methodOptions} role="radiogroup" aria-label="Sistema de amortização">
             <label data-selected={method === "price"}><input type="radio" name="amortization_method" value="price" checked={method === "price"} onChange={() => setMethod("price")} /><span><strong>Tabela Price</strong><small>Mensais constantes antes da correção pelo indexador.</small></span></label>
-            {!investor && <label data-selected={method === "sacoc"}><input type="radio" name="amortization_method" value="sacoc" checked={method === "sacoc"} onChange={() => setMethod("sacoc")} /><span><strong>SACOC · Gradiente</strong><small>Mensais crescentes, com juros compostos sobre cada cota.</small></span></label>}
+            {commercialPlan === "flex" && <label data-selected={method === "sacoc"}><input type="radio" name="amortization_method" value="sacoc" checked={method === "sacoc"} onChange={() => setMethod("sacoc")} /><span><strong>SACOC · Gradiente</strong><small>Mensais crescentes, com juros compostos sobre cada cota.</small></span></label>}
           </div>
         </fieldset>
 

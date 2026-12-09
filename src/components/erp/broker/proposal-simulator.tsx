@@ -6,6 +6,7 @@ import { CurrencyInput } from "../crm-v5/sales/currency-input";
 import { calendarMonth, nextMonthlyDate, methodLabels, roundMoney, type AmortizationMethod } from "@/lib/broker-payment-plan";
 import { buildProposalPlan, getProposalPlanConfig, getProposalPlanPolicy, proposalPercentageAmount, proposalFlexFirstDue, proposalPlanDefaultSafraDate, proposalPlanLabel, proposalPlanMinimumBalanceDate, proposalPlans, quoteProposalPlan, type ProposalPlanCode } from "@/lib/proposal-plans";
 import { interestTiers, maximumBalloons, percentLabel, policyEntryRate, policyMonthlyRate } from "@/lib/commercial-policy";
+import { policyForUnit } from "@/lib/unit-commercial-policy";
 import type { BrokerProposalDocument } from "@/lib/broker-proposal-pdf";
 import { proposalCorrectionDescription } from "@/lib/proposal-correction";
 import { BrokerPdfActions } from "./broker-pdf-actions";
@@ -23,17 +24,18 @@ import styles from "./broker-workspace.module.css";
 const dateLabel = (value: string) => value ? value.split("-").reverse().join("/") : "—";
 const rowLabels = { entrada: "Entrada", reforco: "Obras", mensal: "Mensal", balao: "Balão" };
 
-function findPolicy(loaded: ProposalSimulatorData, leadId: string, projectId?: string) {
+function findPolicy(loaded: ProposalSimulatorData, leadId: string, projectId?: string, blockCode?: string) {
   const linked = loaded.commerce.lead_policies.find(row => row.record_id === leadId)?.policy_id;
-  return loaded.commerce.policies.filter(row => row.project_id === projectId && row.active !== false && (!row.valid_from || row.valid_from <= today()) && (!row.valid_until || row.valid_until >= today()) && (!linked || row.id === linked))
+  const selected = loaded.commerce.policies.filter(row => row.project_id === projectId && row.active !== false && (!row.valid_from || row.valid_from <= today()) && (!row.valid_until || row.valid_until >= today()) && (!linked || row.id === linked))
     .sort((a, b) => Number(b.is_default) - Number(a.is_default))[0];
+  return policyForUnit(selected, projectId ? { project_id: projectId, block_code: blockCode } : undefined);
 }
 
 export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close, done, sales, embedded = false }: { embedded?: boolean; sales?: SalesData; loaded: ProposalSimulatorData; initialLeadId?: string; initialUnitId?: string; close: () => void; done: (message: string) => Promise<void> }) {
   const corporate = Boolean(sales);
   const [projectId, setProjectId] = useState(loaded.units.find(row => row.id === initialUnitId)?.project_id || loaded.data.projects[0]?.id || "");
   const initial = loaded.units.find(unit => unit.id === initialUnitId);
-  const initialPolicy = findPolicy(loaded, initialLeadId || "", initial?.project_id || (corporate ? projectId : undefined));
+  const initialPolicy = findPolicy(loaded, initialLeadId || "", initial?.project_id || (corporate ? projectId : undefined), initial?.block_code);
   const [leadId, setLeadId] = useState(initialLeadId || "");
   const [unitId, setUnitId] = useState(initialUnitId || "");
   const [price, setPrice] = useState(Number(initial?.list_price || 0));
@@ -58,7 +60,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const request = useRef<{ key: string; id: string } | null>(null);
   const lead = loaded.crm.records.find(row => row.id === leadId);
   const unit = loaded.units.find(row => row.id === unitId);
-  const basePolicy = findPolicy(loaded, leadId, unit?.project_id || (corporate ? projectId : undefined));
+  const basePolicy = findPolicy(loaded, leadId, unit?.project_id || (corporate ? projectId : undefined), unit?.block_code);
   const policy = getProposalPlanPolicy(basePolicy, commercialPlan);
   const configuration = getProposalPlanConfig(basePolicy, commercialPlan);
   const investor = commercialPlan === "investidor";
@@ -76,7 +78,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   const validDownDraft = downPercentDraft !== "" && Number.isFinite(downPercent);
   const validBalloonDraft = balloonPercentDraft !== "" && Number.isFinite(balloonPercent);
   const generalUnit = sales?.units.find(row => row.id === unitId);
-  const generalPolicy = getProposalPlanPolicy(sales?.policies.find(row => row.id === basePolicy?.id), commercialPlan);
+  const generalPolicy = getProposalPlanPolicy(policyForUnit(sales?.policies.find(row => row.id === basePolicy?.id), unit), commercialPlan);
   const down = commercialQuote?.entry_net_amount ?? (cash ? salePrice : pricingRequired ? (proposalPercentageAmount(investor ? price : salePrice, downPercent) || 0) : roundMoney((investor ? price : salePrice) * (Number.isFinite(downPercent) ? downPercent : 0) / 100));
   const monthlyRate = policyMonthlyRate(policy, months);
   const downRate = policyEntryRate(policy, downCount);
@@ -150,7 +152,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
   function changeUnit(id: string, selectedLeadId = leadId) {
     const selected = loaded.units.find(row => row.id === id);
     setUnitId(id); setPrice(Number(selected?.list_price || 0));
-    resetPlan(commercialPlan, findPolicy(loaded, selectedLeadId, selected?.project_id));
+    resetPlan(commercialPlan, findPolicy(loaded, selectedLeadId, selected?.project_id, selected?.block_code));
   }
 
   function changePlan(code: ProposalPlanCode) {
@@ -240,6 +242,7 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
             </div>}
           </div>
           {unit && <div className={styles.lotSummary}><strong>{unit.unit_code} · {unit.area} m²</strong><span>{money.format(Number(unit.price_per_sqm || unit.list_price / unit.area))}/m²</span><span>Valor de tabela: {money.format(unit.list_price)}</span></div>}
+          {Boolean(basePolicy?.parameters?.applied_block_interest_rate) && <p>Condição da quadra {unit?.block_code}: juros de {percentLabel(Number(basePolicy?.monthly_interest_rate))} ao mês no saldo financiado.</p>}
           <label className={styles.proposalLabel}>{pricingRequired ? "Valor base (antes do desconto do plano)" : "Valor proposto"}<CurrencyInput name={pricingRequired ? "base_amount" : "sale_price"} value={price} onValueChange={setPrice} /></label>
           {commercialQuote && <div className={styles.priceBreakdown} aria-live="polite">
             <span>{entryDiscountEnabled ? "Desconto total das etapas" : investor ? "Desconto aplicado somente às obras" : "Desconto automático do plano"}<strong data-testid="plan-discount">{money.format(commercialQuote.discount_amount)}</strong></span>

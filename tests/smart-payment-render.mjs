@@ -36,11 +36,14 @@ policy.parameters.down_payment_options = [{ installments: 6, monthly_interest_ra
 policy.parameters.proposal_plans.investidor.entry_discount_max_pct = .1;
 policy.parameters.proposal_plans.investidor.entry_discount_max_installments = 6;
 policy.parameters.proposal_plans.investidor.construction_start_rule = "after_entry";
+policy.parameters.block_interest_rates = { C: .003 };
 const unit = { id: "unit", project_id: "project", unit_code: "A01", area: 360, list_price: 396000, price_per_sqm: 1100 };
 const loaded = { units: [unit], crm: { records: [{ id: "lead", project_id: "project", person_name: "Cliente de teste", record_status: "aberta" }] },
   data: { projects: [{ id: "project", name: "Projeto de teste" }] }, commerce: { lead_policies: [], policies: [policy] } };
-for (const corporate of [false, true]) {
-  const parent = harness(ProposalSimulator, { loaded, initialLeadId: "lead", initialUnitId: "unit", close() {}, async done() {}, ...(corporate ? { sales: { units: [unit], policies: [policy] } } : {}) });
+for (const [corporate, block] of [[false, "A"], [true, "A"], [false, "C"], [true, "C"]]) {
+  const selectedUnit = { ...unit, block_code: block };
+  const scopedLoaded = { ...loaded, units: [selectedUnit] };
+  const parent = harness(ProposalSimulator, { loaded: scopedLoaded, initialLeadId: "lead", initialUnitId: "unit", close() {}, async done() {}, ...(corporate ? { sales: { units: [selectedUnit], policies: [policy] } } : {}) });
   const childProps = parent.find(node => node.type === SmartPaymentAssistant).props;
   let applied;
   const child = harness(SmartPaymentAssistant, { ...childProps, onApply(option) { applied = option; childProps.onApply(option); } });
@@ -55,6 +58,7 @@ for (const corporate of [false, true]) {
     assert.equal(document.sale_price, applied.input.salePrice);
     assert.deepEqual(document.payment_plan, applied.rows, `${corporate ? "Corporate" : "Broker"}: applying a choice must preserve every amount and date`);
     assert.equal(document.customer_name, "Cliente de teste");
+    if (block === "C") assert.equal(document.monthly_interest_rate, .003, "Quadra C must persist the displayed financing rate");
   }
   child.render(); assert.match(child.html(), /aplicada/);
   child.props.baseAmount = 450000; child.render();

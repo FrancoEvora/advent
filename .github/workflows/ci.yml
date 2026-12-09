@@ -94,6 +94,7 @@ jobs:
           tests/entry-discount.test.mts
           tests/broker-payment-plan.test.mts
           tests/commercial-policy.test.mts
+          tests/unit-commercial-policy.test.mts
           tests/proposal-plan-selector-render.mjs
           tests/general-proposal-render.mjs
       - run: npm run build

@@ -1,4 +1,5 @@
 import { policyMonthlyRate, maximumBalloons } from "@/lib/commercial-policy";
+import { policyForUnit } from "@/lib/unit-commercial-policy";
 import { getProposalPlanPolicy, quoteProposalPlan, type ProposalCommercialQuote, type ProposalPlanCode } from "@/lib/proposal-plans";
 import { getSupabase } from "@/lib/supabase";
 import type { ErpData } from "../../types";
@@ -21,7 +22,7 @@ export async function saveGeneralProposal(data: ErpData, sales: SalesData, terms
   const { unitId, leadId, price, down, downCount, downFirstDue, months, balloons, balloonCount, method, plan, commercialPlan } = terms;
   const unit = sales.units.find(row => row.id === unitId);
   if (!unit) throw new Error("Selecione a unidade.");
-  const basePolicy = sales.policies.find(row => row.id === terms.policyId && row.project_id === unit.project_id && row.active);
+  const basePolicy = policyForUnit(sales.policies.find(row => row.id === terms.policyId && row.project_id === unit.project_id && row.active), unit);
   const policy = getProposalPlanPolicy(basePolicy, commercialPlan);
   const safra = commercialPlan === "safra";
   const cash = commercialPlan === "a_vista";

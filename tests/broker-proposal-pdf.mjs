@@ -150,3 +150,14 @@ assert.match(sequentialText, /Primeira mensal do saldo em 30\/07\/2098/);
 assert.ok(!sequentialText.includes('eventual coincidência entre entrada e obras'));
 assert.equal(proposalFinancingStartDescription({ ...sequentialDoc, plan_terms: { pricing: sequentialQuote } }), null);
 console.log('Sequential Constructor PDF preserves the agreed stage dates; historical documents retain their original schedule.');
+
+for (const doc of [annualSafraDoc, {customer_name:'Cliente teste',project_name:'Solaris',unit_code:'C06',area:360,sale_price:396000,down_payment:39600,balloon_total:38400,monthly_interest_rate:.003,indexer:'IPCA',amortization_method:'price',commercial_plan:'investidor',payment_plan:investorRows}]) {
+ const bytes=await createBrokerProposalPdf(doc,true);
+ const file=path.join(output,`simplificada-${doc.commercial_plan}.pdf`);fs.writeFileSync(file,bytes);
+ const extracted=execFileSync('pdftotext',[file,'-'],{encoding:'utf8'}).replace(/\s+/g,' ');
+ assert.match(extracted,/RESUMO COMERCIAL/);assert.match(extracted,/Correção: IPCA/);assert.match(extracted,/BALÕES/);
+ assert.ok(!extracted.includes('CRONOGRAMA DE PAGAMENTOS'));
+ assert.ok((await PDFDocument.load(bytes)).getPageCount()<=2);
+ for(const row of doc.payment_plan.filter(row=>row.installment_type==='balao')) assert.ok(extracted.includes(row.due_date.split('-').reverse().join('/')));
+ console.log(JSON.stringify({simplified:file}));
+}

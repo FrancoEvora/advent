@@ -8,6 +8,7 @@ import { prepareShareWindow, type ShareChannel } from "./broker-share";
 import styles from "./broker-workspace.module.css";
 
 export function BrokerPdfActions({ loaded, leadId, proposalId, getDocument, disabled = false }: { loaded: Pick<ProposalSimulatorData, "data" | "crm">; leadId: string; proposalId?: string; getDocument?: () => BrokerProposalDocument; disabled?: boolean }) {
+  const [simplified, setSimplified] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -30,16 +31,16 @@ export function BrokerPdfActions({ loaded, leadId, proposalId, getDocument, disa
         doc = result.data as BrokerProposalDocument;
       }
       if (!doc?.payment_plan.length) throw new Error("Preencha e confira as condições da proposta antes de gerar o PDF.");
-      const bytes = await createBrokerProposalPdf(doc);
+      const bytes = await createBrokerProposalPdf(doc, simplified);
       const blob = new Blob([new Uint8Array(bytes)], { type: "application/pdf" });
-      const filename = `proposta-conferencia-${(doc.proposal_number || doc.unit_code).replace(/[^a-zA-Z0-9_-]/g, "-")}.pdf`;
+      const filename = `proposta-${simplified ? "simplificada" : "conferencia"}-${(doc.proposal_number || doc.unit_code).replace(/[^a-zA-Z0-9_-]/g, "-")}.pdf`;
       if (!channel) {
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a"); link.href = url; link.download = filename; link.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 60000);
         setNotice("PDF de conferência gerado. Nenhuma proposta foi encaminhada e nenhuma reserva foi alterada.");
       } else {
-        const key = JSON.stringify({ leadId, doc });
+        const key = JSON.stringify({ leadId, doc, simplified });
         let path = cached.current?.key === key ? cached.current.path : "";
         if (!path) {
           path = `${loaded.data.organization.id}/crm_record/${leadId}/${crypto.randomUUID()}-${filename}`;
@@ -57,7 +58,7 @@ export function BrokerPdfActions({ loaded, leadId, proposalId, getDocument, disa
     } catch (cause) { handoff?.close(); setError((cause as { message?: string })?.message || "Não foi possível preparar o PDF."); }
     finally { lock.current = false; setBusy(false); }
   }
-  return <section aria-label="PDF de conferência"><div className={styles.actions}>
+  return <section aria-label="PDF de conferência"><label>Versão do PDF <select disabled={busy} value={simplified ? "simplificada" : "completa"} onChange={event => setSimplified(event.target.value === "simplificada")}><option value="completa">Completa · com cronograma</option><option value="simplificada">Simplificada · resumo comercial</option></select></label><div className={styles.actions}>
     <button type="button" disabled={disabled || busy} onClick={() => void run()}>Gerar PDF de conferência</button>
     <button type="button" disabled={disabled || busy || !leadId} onClick={() => void run("whatsapp")}>PDF por WhatsApp</button>
     <button type="button" disabled={disabled || busy || !leadId} onClick={() => void run("email")}>PDF por e-mail</button>

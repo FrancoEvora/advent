@@ -11,7 +11,7 @@ export type BrokerProposalDocument = {
   payment_plan: PaymentRow[]; conditions_text?: string | null;
 };
 
-export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Promise<Uint8Array> {
+export async function createBrokerProposalPdf(doc: BrokerProposalDocument, simplified = false): Promise<Uint8Array> {
   const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
   const pdf = await PDFDocument.create();
   pdf.setTitle("Proposta para simples conferência - Évora Urbanismo");
@@ -26,7 +26,7 @@ export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Prom
   let y = 0;
   function header() {
     page.drawText("ÉVORA URBANISMO", { x: 42, y: 794, size: 17, font: bold, color: ink });
-    page.drawText("PROPOSTA PARA SIMPLES CONFERÊNCIA", { x: 42, y: 771, size: 11, font: bold, color: green });
+    page.drawText(simplified ? "SUA PROPOSTA | RESUMO COMERCIAL" : "PROPOSTA PARA SIMPLES CONFERÊNCIA", { x: 42, y: 771, size: 11, font: bold, color: green });
     page.drawLine({ start: { x: 42, y: 756 }, end: { x: 553, y: 756 }, color: green, thickness: 2 });
     y = 733;
   }
@@ -50,6 +50,48 @@ export async function createBrokerProposalPdf(doc: BrokerProposalDocument): Prom
     }
   }
   header();
+  if (simplified) {
+    line(doc.project_name, true, 20);
+    line(`Preparada para ${doc.customer_name}`, false, 12);
+    line(`${doc.unit_code} | ${doc.area} m² | ${proposalPlanLabel(doc.commercial_plan)}`, true, 12);
+    y -= 12;
+    page.drawRectangle({ x: 36, y: y - 48, width: 523, height: 65, color: rgb(0.94, 0.96, 0.92) });
+    line("VALOR DO IMÓVEL", true, 10);
+    line(money.format(doc.sale_price), true, 23);
+    y -= 22;
+    const date = (value: string) => value.split("-").reverse().join("/");
+    const rows = (type: string) => doc.payment_plan.filter(row => row.installment_type === type).sort((a,b) => a.due_date.localeCompare(b.due_date));
+    const section = (title: string, values: PaymentRow[]) => {
+      if (!values.length) return;
+      ensure(90); line(title.toUpperCase(), true, 12);
+      const amounts = values.map(row => Number(row.amount));
+      const min = Math.min(...amounts), max = Math.max(...amounts);
+      line(min === max ? `${values.length} × ${money.format(min)}` : `${values.length} parcelas de ${money.format(min)} a ${money.format(max)}`, true, 16);
+      line(`Primeiro vencimento: ${date(values[0].due_date)} | Último: ${date(values.at(-1)!.due_date)}`, false, 9);
+      y -= 12;
+    };
+    if (isCashProposal(doc)) section("Pagamento à vista", rows("entrada"));
+    else {
+      line(`Entrada total: ${money.format(doc.down_payment)}`, true, 13);
+      if (!rows("entrada").length) line("Sem entrada.");
+      section("Pagamento da entrada", rows("entrada"));
+      section("Durante as obras", rows("reforco"));
+      section(doc.amortization_method === "sacoc" ? "Mensalidades crescentes · SACOC" : "Parcelamento mensal", rows("mensal"));
+      const balloons = rows("balao");
+      if (balloons.length) {
+        line("BALÕES", true, 12);
+        for (const row of balloons) line(`${date(row.due_date)} — ${money.format(row.amount)}`, true, 11);
+        y -= 10;
+      } else line("Sem balões.");
+      line(`Juros do financiamento: ${(doc.monthly_interest_rate * 100).toLocaleString("pt-BR")}% ao mês.`, false, 9);
+      line(`Correção: ${proposalCorrectionDescription(doc.indexer)}`, true, 10);
+      line("Valores antes das correções futuras pelo índice contratado. Balões apresentados pelos valores do cronograma, incluindo juros quando aplicáveis.", false, 9);
+    }
+    y -= 12;
+    if (doc.conditions_text) line(doc.conditions_text, false, 9);
+    line("Condições sujeitas à disponibilidade, aprovação e formalização. Este resumo não constitui contrato, aceite ou reserva.", false, 9);
+    return pdf.save();
+  }
   line(doc.proposal_number ? `Referência: ${doc.proposal_number}` : "Simulação não encaminhada para aprovação", true);
   line(`Lead: ${doc.customer_name}`, true, 12);
   line(`Empreendimento: ${doc.project_name}`);

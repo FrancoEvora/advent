@@ -1,0 +1,21 @@
+-- Keep block-specific financing conditions in the broker's explicit policy allowlist.
+CREATE OR REPLACE FUNCTION public.get_broker_commercial_context(p_organization_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+ if not exists(select 1 from public.organization_members where organization_id=p_organization_id and user_id=auth.uid() and role='corretor' and active) then
+  raise exception 'Acesso restrito ao corretor ativo.' using errcode='42501';
+ end if;
+ return jsonb_build_object(
+  'pipelines',(select coalesce(jsonb_agg(to_jsonb(p)),'[]') from public.crm_pipelines p where p.organization_id=p_organization_id and p.active),
+  'stages',(select coalesce(jsonb_agg(to_jsonb(s) order by s.position),'[]') from public.crm_stages s where s.organization_id=p_organization_id and s.active),
+  'responsibles',(select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'full_name',p.full_name)),'[]') from public.profiles p where exists(select 1 from public.crm_records r where r.organization_id=p_organization_id and private.broker_can_read_record(r.organization_id,r.id) and p.id in (r.broker_user_id,r.sdr_user_id,r.owner_user_id))),
+  'policies',(select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'project_id',p.project_id,'name',p.name,'is_default',p.is_default,'min_down_payment_pct',p.min_down_payment_pct,'max_installments',p.max_installments,'monthly_interest_rate',p.monthly_interest_rate,'indexer',p.indexer,'grace_months',p.grace_months,'balloon_frequency_months',p.balloon_frequency_months,'reservation_validity_hours',p.reservation_validity_hours,'proposal_validity_days',p.proposal_validity_days,'max_down_payment_installments',p.max_down_payment_installments,'down_payment_frequency_days',p.down_payment_frequency_days,'down_payment_interest_rate',p.down_payment_interest_rate,'balloon_limit_pct',p.balloon_limit_pct,'allow_down_payment_installments',p.allow_down_payment_installments,'parameters',jsonb_build_object('block_interest_rates',p.parameters->'block_interest_rates','interest_rate_tiers',p.parameters->'interest_rate_tiers','down_payment_options',p.parameters->'down_payment_options','annual_balloon_max_count',coalesce(p.parameters->'annual_balloon_max_count','4'::jsonb),'proposal_plans',p.parameters->'proposal_plans','proposal_calculation_version',p.parameters->'proposal_calculation_version','plan_options',p.parameters->'plan_options')) order by p.is_default desc,p.created_at desc),'[]') from public.crm_negotiation_parameters p where p.organization_id=p_organization_id and p.active and (p.valid_from is null or p.valid_from<=current_date) and (p.valid_until is null or p.valid_until>=current_date)),
+  'lead_policies',(select coalesce(jsonb_agg(jsonb_build_object('record_id',r.id,'policy_id',c.negotiation_policy_id)),'[]') from public.crm_records r join public.crm_campaigns c on c.id=r.campaign_id and c.organization_id=r.organization_id where r.organization_id=p_organization_id and private.broker_can_read_record(r.organization_id,r.id) and c.negotiation_policy_id is not null),
+  'proposals',(select coalesce(jsonb_agg(jsonb_build_object('id',p.id,'crm_record_id',p.crm_record_id,'project_id',p.project_id,'unit_code',u.unit_code,'proposal_number',p.proposal_number,'status',p.status,'approval_status',p.approval_status,'sale_price',p.sale_price,'list_price',p.list_price,'discount_amount',p.discount_amount,'discount_pct',p.discount_pct,'financed_amount',p.financed_amount,'down_payment',p.down_payment,'installments_count',p.installments_count,'monthly_interest_rate',p.monthly_interest_rate,'indexer',p.indexer,'balloon_total',p.balloon_total,'conditions_text',p.conditions_text,'commercial_plan',p.commercial_plan,'plan_terms',p.plan_terms,'created_at',p.created_at,'rejection_reason',p.rejection_reason,'reservation_status',r.status,'reserved_until',r.expires_at) order by p.created_at desc),'[]') from public.crm_proposals p join public.crm_inventory_units u on u.id=p.unit_id and u.organization_id=p.organization_id left join public.crm_unit_reservations r on r.id=p.reservation_id and r.organization_id=p.organization_id where p.organization_id=p_organization_id and p.created_by=auth.uid() and private.broker_can_read_record(p.organization_id,p.crm_record_id))
+ );
+end $function$
+;

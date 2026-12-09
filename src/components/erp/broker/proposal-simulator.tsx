@@ -15,6 +15,8 @@ import type { SalesData } from "../crm-v5/sales/types";
 import { proposalCompliance } from "../crm-v5/sales/utils";
 import { saveGeneralProposal } from "../crm-v5/sales/save-general-proposal";
 export type ProposalSimulatorData = Pick<BrokerData, "data" | "units"> & { crm: Pick<BrokerData["crm"], "records">; commerce: Pick<BrokerData["commerce"], "policies" | "lead_policies"> };
+import { SmartPaymentAssistant } from "./smart-payment-assistant";
+import type { SmartPaymentAlternative } from "@/lib/smart-payment";
 import { BrokerLeadSelect } from "./broker-lead-select";
 import styles from "./broker-workspace.module.css";
 
@@ -23,7 +25,7 @@ const rowLabels = { entrada: "Entrada", reforco: "Obras", mensal: "Mensal", bala
 
 function findPolicy(loaded: ProposalSimulatorData, leadId: string, projectId?: string) {
   const linked = loaded.commerce.lead_policies.find(row => row.record_id === leadId)?.policy_id;
-  return loaded.commerce.policies.filter(row => row.project_id === projectId && (!linked || row.id === linked))
+  return loaded.commerce.policies.filter(row => row.project_id === projectId && row.active !== false && (!row.valid_from || row.valid_from <= today()) && (!row.valid_until || row.valid_until >= today()) && (!linked || row.id === linked))
     .sort((a, b) => Number(b.is_default) - Number(a.is_default))[0];
 }
 
@@ -155,6 +157,16 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
     setCommercialPlan(code); resetPlan(code);
   }
 
+  function applySmartAlternative(option: SmartPaymentAlternative) {
+    setPrice(Number(unit?.list_price || 0));
+    setCommercialPlan(option.commercialPlan);
+    setDownPercent(option.downPercent); setDownCount(option.downCount); setMonths(option.months);
+    setWithBalloons(option.balloonCount > 0); setBalloonPercent(option.balloonPercent); setBalloonCount(option.balloonCount);
+    setConstructionCount(option.constructionCount || 24); setMethod("price");
+    setDownDueOverride(option.input.downDue); setFirstDueOverride(option.input.firstDue);
+    setConstructionDueOverride(option.input.constructionFirstDue || null); setBalloonDueOverride(null); setError("");
+  }
+
   function changeMonths(value: number) {
     setMonths(value);
     if (!investor && !seasonal && maximumBalloons(policy, value) === 0) setWithBalloons(false);
@@ -235,6 +247,9 @@ export function ProposalSimulator({ loaded, initialLeadId, initialUnitId, close,
             <small>O desconto é aplicado uma única vez. Alterações no valor base continuam sujeitas à política de aprovação.</small>
           </div>}
         </fieldset>
+
+        <SmartPaymentAssistant key={`${unitId}:${leadId}:${basePolicy?.id || ""}`} policy={basePolicy} baseAmount={Number(unit?.list_price || 0)} date={today()}
+          disabled={busy || !unit || !basePolicy} onApply={applySmartAlternative} />
 
         {cash ? <fieldset disabled={busy || !policy} className={styles.proposalSection}>
           <legend>3. Pagamento único</legend>
